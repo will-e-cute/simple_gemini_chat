@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-@dataclass(frozen=True)
+@dataclass
 class Persona:
     key: str
     name: str
@@ -57,3 +57,16 @@ class AppConfig:
             )
             for key, val in data.items()
         }
+
+    def save_personas(self, personas: Dict[str, Persona]) -> None:
+        """Sauvegarde le dictionnaire de personas dans le fichier JSON."""
+        data = {
+            key: {
+                "name": p.name,
+                "description": p.description,
+                "system_instruction": p.system_instruction,
+            }
+            for key, p in personas.items()
+        }
+        with open(self.personas_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)

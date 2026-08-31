@@ -9,6 +9,7 @@ from src.export import MarkdownExporter
 from src.file_processor import FileProcessor
 from src.gemini_client import GeminiService
 from src.ollama_client import OllamaService
+from src.persona_editor import PersonaEditorWindow
 
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -112,11 +113,17 @@ class GeminiChatGUI(ctk.CTk):
             row=6, column=0, padx=20, pady=(5, 18), sticky="ew"
         )
 
+        # Bouton d'édition des Personas
+        self.edit_personas_button = ctk.CTkButton(
+            self.sidebar, text="⚙️ Éditer Personas", fg_color="#3A3D40", hover_color="#4F5357", command=self._open_persona_editor
+        )
+        self.edit_personas_button.grid(row=7, column=0, padx=20, pady=(0, 10), sticky="ew")
+
         # 4. Bouton d'export
         self.save_button = ctk.CTkButton(
             self.sidebar, text="💾 Sauvegarder (MD)", command=self._save_chat
         )
-        self.save_button.grid(row=7, column=0, padx=20, pady=10, sticky="ew")
+        self.save_button.grid(row=8, column=0, padx=20, pady=10, sticky="ew")
 
         # 5. Label de statut
         self.status_label = ctk.CTkLabel(
@@ -198,7 +205,28 @@ class GeminiChatGUI(ctk.CTk):
             self._append_system_msg(f"ATTENTION [{service.provider_name}] : {message}")
             self.status_label.configure(text=message, text_color="red")
         else:
-            service.start_chat(self.current_persona)
+            # Récupérer l'historique global avant de redémarrer le chat
+            global_history = []
+            # On tente de récupérer l'historique du service précédent s'il existe
+            # Pour simplifier, on peut maintenir un historique centralisé ou 
+            # demander au service actuel son historique avant le reset.
+            # Ici, on récupère l'historique du service qui était actif.
+            # Comme current_provider change juste avant, on doit être prudent.
+            
+            # Stratégie : On utilise l'historique du service qui a été utilisé en dernier
+            # Mais comme on ne sait pas lequel, on peut essayer de le récupérer 
+            # depuis l'un des services. 
+            # Mieux : on passe l'historique actuel du service actif avant le changement.
+            
+            # Pour l'instant, on récupère l'historique du service actif
+            # (qui est peut-être déjà le nouveau, donc vide, ou l'ancien)
+            # Pour être robuste, on pourrait stocker l'historique dans GeminiChatGUI
+            
+            # Pour cette implémentation, on récupère l'historique du service
+            # avant d'appeler start_chat.
+            history = service.get_history()
+            service.start_chat(self.current_persona, history=history)
+            
             self._append_system_msg(
                 f"Agent actif : {self.current_persona.name} | Moteur : {service.provider_name}"
             )
@@ -208,27 +236,69 @@ class GeminiChatGUI(ctk.CTk):
             )
 
     def _on_provider_change(self, selected_provider: str) -> None:
+        # Sauvegarder l'historique du fournisseur actuel avant de changer
+        current_history = self.current_service.get_history()
+        
         self.current_provider = selected_provider
         self._refresh_model_options()
-        self._apply_service_and_persona()
+        
+        # Appliquer le nouveau service avec l'ancien historique
+        service = self.current_service
+        service.start_chat(self.current_persona, history=current_history)
+        
+        # Mettre à jour le statut et les messages
+        is_ready, message = service.check_availability()
+        if is_ready:
+            self._append_system_msg(
+                f"Changement de moteur -> {service.provider_name} (Contexte préservé)"
+            )
+            self.status_label.configure(
+                text=f"Prêt ({self.current_provider} - {service.model_name})",
+                text_color="green",
+            )
+        else:
+            self.status_label.configure(text=message, text_color="red")
 
     def _on_model_change(self, selected_model: str) -> None:
+        # Sauvegarder l'historique actuel
+        current_history = self.current_service.get_history()
+        
         self.current_service.set_model(selected_model)
-        self._apply_service_and_persona()
+        
+        # Redémarrer le chat avec l'historique préservé
+        self.current_service.start_chat(self.current_persona, history=current_history)
+        
         self._append_system_msg(
-            f"Modèle actif modifié -> {self.current_service.provider_name}"
+            f"Modèle actif modifié -> {self.current_service.provider_name} (Contexte préservé)"
+        )
+        self.status_label.configure(
+            text=f"Prêt ({self.current_provider} - {self.current_service.model_name})",
+            text_color="green",
         )
 
     def _on_persona_change(self, selected_name: str) -> None:
+        # Sauvegarder l'historique actuel
+        current_history = self.current_service.get_history()
+        
         for persona in self.personas.values():
             if persona.name == selected_name:
                 self.current_persona = persona
                 break
 
-        self.current_service.start_chat(self.current_persona)
+        self.current_service.start_chat(self.current_persona, history=current_history)
         self._append_system_msg(
-            f"Changement d'agent -> {self.current_persona.name} ({self.current_service.provider_name})"
+            f"Changement d'agent -> {self.current_persona.name} ({self.current_service.provider_name}) (Contexte préservé)"
         )
+
+    def _open_persona_editor(self) -> None:
+        PersonaEditorWindow(self, self.config, self._update_personas_after_edit)
+
+    def _update_personas_after_edit(self, updated_personas: Dict[str, Persona]) -> None:
+        self.personas = updated_personas
+        persona_names = [p.name for p in self.personas.values()]
+        self.persona_dropdown.configure(values=persona_names)
+        self.persona_dropdown.set(self.current_persona.name if self.current_persona.name in persona_names else persona_names[0])
+        self._append_system_msg("Liste des personas mise à jour.")
 
     def _pick_files(self) -> None:
         selected_paths = filedialog.askopenfilenames(

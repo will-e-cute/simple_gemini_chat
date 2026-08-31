@@ -66,13 +66,19 @@ class OllamaService(BaseLLMService):
                 f"Serveur Ollama non joignable sur {self.base_url} (lancez l'application Ollama)",
             )
 
-    def start_chat(self, persona: Persona) -> None:
+    def start_chat(self, persona: Persona, history: Optional[List[Dict[str, str]]] = None) -> None:
         self.current_persona = persona
         self.messages = []
+        
         if persona.system_instruction:
             self.messages.append(
                 {"role": "system", "content": persona.system_instruction}
             )
+        
+        if history:
+            for turn in history:
+                role = "user" if turn["role"] == "Utilisateur" else "assistant"
+                self.messages.append({"role": role, "content": turn["content"]})
 
     def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
         if not self.current_persona:

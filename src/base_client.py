@@ -21,8 +21,8 @@ class BaseLLMService(ABC):
         pass
 
     @abstractmethod
-    def start_chat(self, persona: Persona) -> None:
-        """Démarre ou réinitialise une session de chat avec un persona spécifique."""
+    def start_chat(self, persona: Persona, history: Optional[List[Dict[str, str]]] = None) -> None:
+        """Démarre ou réinitialise une session de chat avec un persona spécifique et un historique optionnel."""
         pass
 
     @abstractmethod
@@ -43,4 +43,6 @@ class BaseLLMService(ABC):
         """Change le modèle en cours d'utilisation."""
         self.model_name = model_name
         if self.current_persona:
+            # Note: This will call start_chat without history if not handled in main.py
+            # but we should preserve it if we can.
             self.start_chat(self.current_persona)
