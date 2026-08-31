@@ -48,9 +48,29 @@ class GeminiChatGUI(ctk.CTk):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
+        # Bouton de bascule du menu
+        self.toggle_sidebar_button = ctk.CTkButton(
+            self, text="☰", width=40, height=40, command=self._toggle_sidebar,
+            fg_color="transparent", hover_color="#3A3D40", text_color="white"
+        )
+        self.toggle_sidebar_button.place(x=10, y=10)
+        
+        # Initialiser l'état de visibilité
+        self.sidebar_visible = True
+
         self._build_sidebar()
         self._build_chat_area()
         self._init_app_state()
+
+    def _toggle_sidebar(self) -> None:
+        if not hasattr(self, "sidebar_visible") or self.sidebar_visible:
+            self.sidebar.grid_remove()
+            self.toggle_sidebar_button.configure(text="➡")
+            self.sidebar_visible = False
+        else:
+            self.sidebar.grid()
+            self.toggle_sidebar_button.configure(text="☰")
+            self.sidebar_visible = True
 
     @property
     def current_service(self) -> BaseLLMService:
@@ -59,7 +79,7 @@ class GeminiChatGUI(ctk.CTk):
     def _build_sidebar(self) -> None:
         self.sidebar = ctk.CTkFrame(self, width=240, corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
-        self.sidebar.grid_rowconfigure(8, weight=1)
+        self.sidebar.grid_rowconfigure(9, weight=1)
 
         self.logo_label = ctk.CTkLabel(
             self.sidebar,
@@ -129,7 +149,7 @@ class GeminiChatGUI(ctk.CTk):
         self.status_label = ctk.CTkLabel(
             self.sidebar, text="", font=ctk.CTkFont(size=11), wraplength=200
         )
-        self.status_label.grid(row=9, column=0, padx=20, pady=20, sticky="ew")
+        self.status_label.grid(row=10, column=0, padx=20, pady=20, sticky="ew")
 
     def _build_chat_area(self) -> None:
         self.main_frame = ctk.CTkFrame(self, corner_radius=0)
