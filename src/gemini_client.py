@@ -1,8 +1,10 @@
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
 from google import genai
 from google.genai import types
 from src.base_client import BaseLLMService
 from src.config import Persona
+from src.file_processor import FileProcessor
 
 
 class GeminiService(BaseLLMService):
@@ -20,7 +22,13 @@ class GeminiService(BaseLLMService):
         return f"Gemini ({self.model_name})"
 
     def get_available_models(self) -> List[str]:
-        return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        return [
+            "gemini-3.5-flash",
+            "gemini-3.0-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+        ]
 
     def check_availability(self) -> Tuple[bool, str]:
         if not self.api_key:
@@ -46,7 +54,7 @@ class GeminiService(BaseLLMService):
             model=self.model_name, config=config
         )
 
-    def send_message(self, message: str) -> str:
+    def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
         if not self.api_key:
             return "[Erreur Configuration]: Clé GEMINI_API_KEY non renseignée dans le fichier .env"
 
@@ -54,7 +62,42 @@ class GeminiService(BaseLLMService):
             return "[Erreur Session]: Aucune session active. Sélectionnez un persona."
 
         try:
-            response = self.chat_session.send_message(message)
+            contents: List[Union[str, types.Part]] = []
+            text_context_blocks: List[str] = []
+
+            if files:
+                for fpath in files:
+                    processed = FileProcessor.process_file(fpath)
+                    if processed.is_image:
+                        contents.append(
+                            types.Part.from_bytes(
+                                data=processed.raw_bytes,
+                                mime_type=processed.mime_type,
+                            )
+                        )
+                    elif processed.text_representation:
+                        text_context_blocks.append(processed.text_representation)
+
+            # Construire le message textuel final
+            user_msg = message.strip()
+            if text_context_blocks:
+                combined_tabular = "\n\n".join(text_context_blocks)
+                if user_msg:
+                    final_text = f"{combined_tabular}\n\n[Instruction de l'utilisateur] :\n{user_msg}"
+                else:
+                    final_text = f"{combined_tabular}\n\nVeuillez analyser les données ci-dessus."
+                contents.append(final_text)
+            elif user_msg:
+                contents.append(user_msg)
+            elif not contents:
+                return "[Erreur]: Message ou fichier vide."
+
+            if len(contents) == 1 and isinstance(contents[0], str):
+                payload = contents[0]
+            else:
+                payload = contents
+
+            response = self.chat_session.send_message(payload)
             return response.text or ""
         except Exception as e:
             return f"[Erreur API Gemini]: {str(e)}"
@@ -65,6 +108,12 @@ class GeminiService(BaseLLMService):
         history = []
         for turn in self.chat_session.get_history():
             role = "Utilisateur" if turn.role == "user" else "Gemini"
-            parts_text = "".join([part.text for part in turn.parts if part.text])
-            history.append({"role": role, "content": parts_text})
+            parts_summary = []
+            for part in turn.parts:
+                if getattr(part, "text", None):
+                    parts_summary.append(part.text)
+                elif getattr(part, "inline_data", None):
+                    mime = getattr(part.inline_data, "mime_type", "image")
+                    parts_summary.append(f"[Fichier joint : {mime}]")
+            history.append({"role": role, "content": "\n".join(parts_summary)})
         return history

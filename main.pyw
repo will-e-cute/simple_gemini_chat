@@ -1,9 +1,12 @@
+from pathlib import Path
 import threading
-from typing import Dict, List
+from tkinter import filedialog
+from typing import Dict, List, Optional
 import customtkinter as ctk
 from src.base_client import BaseLLMService
 from src.config import AppConfig, Persona
 from src.export import MarkdownExporter
+from src.file_processor import FileProcessor
 from src.gemini_client import GeminiService
 from src.ollama_client import OllamaService
 
@@ -18,6 +21,7 @@ class GeminiChatGUI(ctk.CTk):
         self.config = AppConfig()
         self.personas = self.config.load_personas()
         self.current_persona: Persona = list(self.personas.values())[0]
+        self.attached_files: List[Path] = []
 
         # Initialisation des services LLM
         self.services: Dict[str, BaseLLMService] = {
@@ -37,8 +41,8 @@ class GeminiChatGUI(ctk.CTk):
         )
 
         self.title("AI Agent Studio (Gemini & Ollama)")
-        self.geometry("940x700")
-        self.minsize(740, 540)
+        self.geometry("960x720")
+        self.minsize(760, 540)
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -79,7 +83,7 @@ class GeminiChatGUI(ctk.CTk):
             row=2, column=0, padx=20, pady=(5, 12), sticky="ew"
         )
 
-        # 2. Sélecteur Dynamique de Modèle (ex: llama3, deepseek, etc.)
+        # 2. Sélecteur Dynamique de Modèle (ex: gemini-3.5-flash, llama3, etc.)
         self.model_label = ctk.CTkLabel(
             self.sidebar, text="Modèle IA :", anchor="w"
         )
@@ -136,20 +140,38 @@ class GeminiChatGUI(ctk.CTk):
         self.chat_display.tag_config("agent", foreground="#2CC985")
         self.chat_display.tag_config("system", foreground="#E5A93C")
 
+        # Zone d'aperçu des pièces jointes (au-dessus du champ de saisie)
+        self.attachments_frame = ctk.CTkScrollableFrame(
+            self.main_frame, height=36, orientation="horizontal"
+        )
+        self.attachments_frame.grid(row=1, column=0, padx=10, pady=(0, 5), sticky="ew")
+        self.attachments_frame.grid_remove()  # Masqué par défaut
+
         self.input_frame = ctk.CTkFrame(self.main_frame)
-        self.input_frame.grid(row=1, column=0, padx=10, pady=(5, 10), sticky="ew")
-        self.input_frame.grid_columnconfigure(0, weight=1)
+        self.input_frame.grid(row=2, column=0, padx=10, pady=(5, 10), sticky="ew")
+        self.input_frame.grid_columnconfigure(1, weight=1)
+
+        # Bouton d'ajout de fichiers
+        self.attach_button = ctk.CTkButton(
+            self.input_frame,
+            text="📎 Joindre",
+            width=85,
+            fg_color="#3A3D40",
+            hover_color="#4F5357",
+            command=self._pick_files,
+        )
+        self.attach_button.grid(row=0, column=0, padx=(10, 5), pady=10)
 
         self.entry = ctk.CTkEntry(
-            self.input_frame, placeholder_text="Tapez votre message..."
+            self.input_frame, placeholder_text="Tapez votre message ou joignez un fichier..."
         )
-        self.entry.grid(row=0, column=0, padx=(10, 5), pady=10, sticky="ew")
+        self.entry.grid(row=0, column=1, padx=5, pady=10, sticky="ew")
         self.entry.bind("<Return>", lambda e: self._send_message())
 
         self.send_button = ctk.CTkButton(
             self.input_frame, text="Envoyer", width=100, command=self._send_message
         )
-        self.send_button.grid(row=0, column=1, padx=(5, 10), pady=10)
+        self.send_button.grid(row=0, column=2, padx=(5, 10), pady=10)
 
     def _init_app_state(self) -> None:
         self._refresh_model_options()
@@ -208,26 +230,111 @@ class GeminiChatGUI(ctk.CTk):
             f"Changement d'agent -> {self.current_persona.name} ({self.current_service.provider_name})"
         )
 
+    def _pick_files(self) -> None:
+        selected_paths = filedialog.askopenfilenames(
+            title="Sélectionner des fichiers à joindre",
+            filetypes=[
+                (
+                    "Tous les fichiers supportés",
+                    "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.csv;*.xlsx;*.xls;*.txt",
+                ),
+                ("Images (PNG, JPG, WEBP...)", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif"),
+                ("Fichiers CSV (*.csv)", "*.csv"),
+                ("Fichiers Excel (*.xlsx, *.xls)", "*.xlsx;*.xls"),
+                ("Tous les fichiers (*.*)", "*.*"),
+            ],
+        )
+        if not selected_paths:
+            return
+
+        for p_str in selected_paths:
+            path_obj = Path(p_str)
+            if path_obj not in self.attached_files:
+                self.attached_files.append(path_obj)
+
+        self._update_attachments_ui()
+
+    def _remove_attached_file(self, file_path: Path) -> None:
+        if file_path in self.attached_files:
+            self.attached_files.remove(file_path)
+            self._update_attachments_ui()
+
+    def _update_attachments_ui(self) -> None:
+        # Nettoyer les widgets précédents
+        for child in self.attachments_frame.winfo_children():
+            child.destroy()
+
+        if not self.attached_files:
+            self.attachments_frame.grid_remove()
+            return
+
+        self.attachments_frame.grid()
+        for fpath in self.attached_files:
+            try:
+                processed = FileProcessor.process_file(fpath)
+                label_text = processed.badge_label
+            except Exception:
+                label_text = f"📎 {fpath.name}"
+
+            chip = ctk.CTkFrame(self.attachments_frame, fg_color="#2B2D30", corner_radius=6)
+            chip.pack(side="left", padx=4, pady=2)
+
+            lbl = ctk.CTkLabel(
+                chip, text=label_text, font=ctk.CTkFont(size=12)
+            )
+            lbl.pack(side="left", padx=(8, 4), pady=2)
+
+            del_btn = ctk.CTkButton(
+                chip,
+                text="✕",
+                width=18,
+                height=18,
+                fg_color="transparent",
+                hover_color="#C0392B",
+                text_color="#E74C3C",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda p=fpath: self._remove_attached_file(p),
+            )
+            del_btn.pack(side="right", padx=(2, 6), pady=2)
+
     def _send_message(self) -> None:
         user_text = self.entry.get().strip()
-        if not user_text:
+        files_to_send = list(self.attached_files)
+
+        if not user_text and not files_to_send:
             return
 
         self.entry.delete(0, "end")
-        self._append_user_msg(user_text)
+        self.attached_files.clear()
+        self._update_attachments_ui()
+
+        # Affichage du message dans la console de chat
+        if files_to_send:
+            file_names = ", ".join([f.name for f in files_to_send])
+            if user_text:
+                display_msg = f"[📎 Fichiers joints : {file_names}]\n{user_text}"
+            else:
+                display_msg = f"[📎 Fichiers joints : {file_names}]"
+        else:
+            display_msg = user_text
+
+        self._append_user_msg(display_msg)
 
         self.send_button.configure(state="disabled")
+        self.attach_button.configure(state="disabled")
         self.status_label.configure(
             text=f"{self.current_service.provider_name} réfléchit...",
             text_color="yellow",
         )
 
         threading.Thread(
-            target=self._async_send_worker, args=(user_text,), daemon=True
+            target=self._async_send_worker,
+            args=(user_text, files_to_send),
+            daemon=True,
         ).start()
 
-    def _async_send_worker(self, message: str) -> None:
-        response_text = self.current_service.send_message(message)
+    def _async_send_worker(self, message: str, files: List[Path]) -> None:
+        response_text = self.current_service.send_message(message, files=files)
         self.after(0, self._handle_response, response_text)
 
     def _handle_response(self, response_text: str) -> None:
@@ -237,6 +344,7 @@ class GeminiChatGUI(ctk.CTk):
             response_text,
         )
         self.send_button.configure(state="normal")
+        self.attach_button.configure(state="normal")
         self.status_label.configure(
             text=f"Prêt ({self.current_provider} - {self.current_service.model_name})",
             text_color="green",

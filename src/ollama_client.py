@@ -1,7 +1,9 @@
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import requests
 from src.base_client import BaseLLMService
 from src.config import Persona
+from src.file_processor import FileProcessor
 
 
 class OllamaService(BaseLLMService):
@@ -12,7 +14,7 @@ class OllamaService(BaseLLMService):
     ) -> None:
         super().__init__(model_name=model_name)
         self.base_url = base_url.rstrip("/")
-        self.messages: List[Dict[str, str]] = []
+        self.messages: List[Dict[str, any]] = []
 
     @property
     def provider_name(self) -> str:
@@ -72,12 +74,41 @@ class OllamaService(BaseLLMService):
                 {"role": "system", "content": persona.system_instruction}
             )
 
-    def send_message(self, message: str) -> str:
+    def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
         if not self.current_persona:
             return "[Erreur Session]: Aucun persona sélectionné."
 
+        images_b64: List[str] = []
+        text_context_blocks: List[str] = []
+
+        if files:
+            for fpath in files:
+                processed = FileProcessor.process_file(fpath)
+                if processed.is_image:
+                    images_b64.append(processed.base64_str)
+                elif processed.text_representation:
+                    text_context_blocks.append(processed.text_representation)
+
+        user_text = message.strip()
+        if text_context_blocks:
+            combined_tabular = "\n\n".join(text_context_blocks)
+            if user_text:
+                final_content = f"{combined_tabular}\n\n[Instruction de l'utilisateur] :\n{user_text}"
+            else:
+                final_content = f"{combined_tabular}\n\nVeuillez analyser les données ci-dessus."
+        elif user_text:
+            final_content = user_text
+        elif images_b64:
+            final_content = "Veuillez analyser cette/ces image(s)."
+        else:
+            return "[Erreur]: Message ou fichier vide."
+
+        user_payload: Dict[str, any] = {"role": "user", "content": final_content}
+        if images_b64:
+            user_payload["images"] = images_b64
+
         # Ajouter le message utilisateur à l'historique
-        self.messages.append({"role": "user", "content": message})
+        self.messages.append(user_payload)
 
         url = f"{self.base_url}/api/chat"
         payload = {

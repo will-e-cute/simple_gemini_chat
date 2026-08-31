@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from src.config import Persona
 
@@ -25,8 +26,8 @@ class BaseLLMService(ABC):
         pass
 
     @abstractmethod
-    def send_message(self, message: str) -> str:
-        """Envoie un message et retourne la réponse texte du modèle."""
+    def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
+        """Envoie un message (avec d'éventuels fichiers attachés) et retourne la réponse texte du modèle."""
         pass
 
     @abstractmethod
