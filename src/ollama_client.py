@@ -109,6 +109,7 @@ class OllamaService(BaseLLMService):
 
         # Ajouter le message utilisateur à l'historique
         self.messages.append(user_payload)
+        self._prune_history()
 
         url = f"{self.base_url}/api/chat"
         payload = {
@@ -142,6 +143,31 @@ class OllamaService(BaseLLMService):
             if self.messages and self.messages[-1]["role"] == "user":
                 self.messages.pop()
             return f"[Erreur Ollama]: {str(e)}"
+
+    def _prune_history(self) -> None:
+        MAX_CONTEXT_CHARS = 32000
+
+        def get_total_size() -> int:
+            size = 0
+            for msg in self.messages:
+                if "content" in msg and msg["content"]:
+                    size += len(msg["content"])
+                if "images" in msg and msg["images"]:
+                    for img in msg["images"]:
+                        size += len(img)
+            return size
+
+        while get_total_size() > MAX_CONTEXT_CHARS:
+            start_idx = 0
+            if self.messages and self.messages[0]["role"] == "system":
+                start_idx = 1
+
+            if len(self.messages) - start_idx <= 0:
+                break
+
+            remove_count = min(2, len(self.messages) - start_idx)
+            for _ in range(remove_count):
+                self.messages.pop(start_idx)
 
     def get_history(self) -> List[Dict[str, str]]:
         history = []

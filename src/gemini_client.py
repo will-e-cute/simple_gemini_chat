@@ -97,10 +97,72 @@ class GeminiService(BaseLLMService):
             else:
                 payload = contents
 
+            self._prune_history(payload)
+
             response = self.chat_session.send_message(payload)
             return response.text or ""
         except Exception as e:
             return f"[Erreur API Gemini]: {str(e)}"
+
+    def _prune_history(self, new_payload: Union[str, List[Union[str, types.Part]]]) -> None:
+        if not self.chat_session:
+            return
+
+        MAX_CONTEXT_CHARS = 32000
+
+        # Calculate size of the new payload
+        new_payload_size = 0
+        if isinstance(new_payload, str):
+            new_payload_size = len(new_payload)
+        elif isinstance(new_payload, list):
+            for part in new_payload:
+                if isinstance(part, str):
+                    new_payload_size += len(part)
+                elif hasattr(part, "text") and part.text:
+                    new_payload_size += len(part.text)
+                elif hasattr(part, "inline_data") and part.inline_data:
+                    new_payload_size += len(part.inline_data.data) if part.inline_data.data else 0
+
+        system_instruction_size = 0
+        if self.current_persona and self.current_persona.system_instruction:
+            system_instruction_size = len(self.current_persona.system_instruction)
+
+        try:
+            turns = list(self.chat_session.get_history())
+        except Exception:
+            return
+
+        def get_turn_size(turn) -> int:
+            size = 0
+            if turn.parts:
+                for part in turn.parts:
+                    if getattr(part, "text", None):
+                        size += len(part.text)
+                    elif getattr(part, "inline_data", None) and part.inline_data.data:
+                        size += len(part.inline_data.data)
+            return size
+
+        total_size = system_instruction_size + new_payload_size + sum(get_turn_size(t) for t in turns)
+
+        pruned = False
+        while total_size > MAX_CONTEXT_CHARS and turns:
+            pruned = True
+            turns_to_remove = min(2, len(turns))
+            removed_size = sum(get_turn_size(turns[i]) for i in range(turns_to_remove))
+            turns = turns[turns_to_remove:]
+            total_size -= removed_size
+
+        if pruned:
+            config = types.GenerateContentConfig(
+                system_instruction=self.current_persona.system_instruction if self.current_persona else None,
+                temperature=0.7,
+            )
+            self.chat_session = self.client.chats.create(
+                model=self.model_name,
+                config=config,
+                history=turns
+            )
+
 
     def get_history(self) -> List[Dict[str, str]]:
         if not self.chat_session:

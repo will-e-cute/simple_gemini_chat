@@ -57,3 +57,14 @@ class AppConfig:
             )
             for key, val in data.items()
         }
+
+    def save_personas(self, personas: Dict[str, Persona]) -> None:
+        data = {}
+        for key, p in personas.items():
+            data[key] = {
+                "name": p.name,
+                "description": p.description,
+                "system_instruction": p.system_instruction,
+            }
+        with open(self.personas_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
