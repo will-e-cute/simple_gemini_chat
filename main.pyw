@@ -1,5 +1,5 @@
 import threading
-from typing import Dict
+from typing import Dict, List
 import customtkinter as ctk
 from src.base_client import BaseLLMService
 from src.config import AppConfig, Persona
@@ -37,8 +37,8 @@ class GeminiChatGUI(ctk.CTk):
         )
 
         self.title("AI Agent Studio (Gemini & Ollama)")
-        self.geometry("920x680")
-        self.minsize(720, 520)
+        self.geometry("940x700")
+        self.minsize(740, 540)
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -52,9 +52,9 @@ class GeminiChatGUI(ctk.CTk):
         return self.services[self.current_provider]
 
     def _build_sidebar(self) -> None:
-        self.sidebar = ctk.CTkFrame(self, width=230, corner_radius=0)
+        self.sidebar = ctk.CTkFrame(self, width=240, corner_radius=0)
         self.sidebar.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
-        self.sidebar.grid_rowconfigure(6, weight=1)
+        self.sidebar.grid_rowconfigure(8, weight=1)
 
         self.logo_label = ctk.CTkLabel(
             self.sidebar,
@@ -63,7 +63,7 @@ class GeminiChatGUI(ctk.CTk):
         )
         self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 15))
 
-        # Sélecteur de Fournisseur (Gemini / Ollama)
+        # 1. Sélecteur de Fournisseur (Gemini / Ollama)
         self.provider_label = ctk.CTkLabel(
             self.sidebar, text="Fournisseur d'IA :", anchor="w"
         )
@@ -76,34 +76,49 @@ class GeminiChatGUI(ctk.CTk):
         )
         self.provider_selector.set(self.current_provider)
         self.provider_selector.grid(
-            row=2, column=0, padx=20, pady=(5, 15), sticky="ew"
+            row=2, column=0, padx=20, pady=(5, 12), sticky="ew"
         )
 
-        # Sélecteur de Persona
+        # 2. Sélecteur Dynamique de Modèle (ex: llama3, deepseek, etc.)
+        self.model_label = ctk.CTkLabel(
+            self.sidebar, text="Modèle IA :", anchor="w"
+        )
+        self.model_label.grid(row=3, column=0, padx=20, pady=(5, 0), sticky="w")
+
+        self.model_dropdown = ctk.CTkOptionMenu(
+            self.sidebar,
+            values=[self.current_service.model_name],
+            command=self._on_model_change,
+        )
+        self.model_dropdown.grid(
+            row=4, column=0, padx=20, pady=(5, 12), sticky="ew"
+        )
+
+        # 3. Sélecteur de Persona
         self.persona_label = ctk.CTkLabel(
             self.sidebar, text="Sélection du Persona :", anchor="w"
         )
-        self.persona_label.grid(row=3, column=0, padx=20, pady=(5, 0), sticky="w")
+        self.persona_label.grid(row=5, column=0, padx=20, pady=(5, 0), sticky="w")
 
         persona_names = [p.name for p in self.personas.values()]
         self.persona_dropdown = ctk.CTkOptionMenu(
             self.sidebar, values=persona_names, command=self._on_persona_change
         )
         self.persona_dropdown.grid(
-            row=4, column=0, padx=20, pady=(5, 20), sticky="ew"
+            row=6, column=0, padx=20, pady=(5, 18), sticky="ew"
         )
 
-        # Bouton d'export
+        # 4. Bouton d'export
         self.save_button = ctk.CTkButton(
             self.sidebar, text="💾 Sauvegarder (MD)", command=self._save_chat
         )
-        self.save_button.grid(row=5, column=0, padx=20, pady=10, sticky="ew")
+        self.save_button.grid(row=7, column=0, padx=20, pady=10, sticky="ew")
 
-        # Label de statut
+        # 5. Label de statut
         self.status_label = ctk.CTkLabel(
-            self.sidebar, text="", font=ctk.CTkFont(size=11), wraplength=190
+            self.sidebar, text="", font=ctk.CTkFont(size=11), wraplength=200
         )
-        self.status_label.grid(row=7, column=0, padx=20, pady=20, sticky="ew")
+        self.status_label.grid(row=9, column=0, padx=20, pady=20, sticky="ew")
 
     def _build_chat_area(self) -> None:
         self.main_frame = ctk.CTkFrame(self, corner_radius=0)
@@ -137,7 +152,21 @@ class GeminiChatGUI(ctk.CTk):
         self.send_button.grid(row=0, column=1, padx=(5, 10), pady=10)
 
     def _init_app_state(self) -> None:
+        self._refresh_model_options()
         self._apply_service_and_persona()
+
+    def _refresh_model_options(self) -> None:
+        """Récupère les modèles disponibles pour le fournisseur actif et met à jour le menu."""
+        models: List[str] = self.current_service.get_available_models()
+        if not models:
+            models = [self.current_service.model_name]
+
+        self.model_dropdown.configure(values=models)
+        if self.current_service.model_name in models:
+            self.model_dropdown.set(self.current_service.model_name)
+        else:
+            self.model_dropdown.set(models[0])
+            self.current_service.set_model(models[0])
 
     def _apply_service_and_persona(self) -> None:
         service = self.current_service
@@ -151,11 +180,22 @@ class GeminiChatGUI(ctk.CTk):
             self._append_system_msg(
                 f"Agent actif : {self.current_persona.name} | Moteur : {service.provider_name}"
             )
-            self.status_label.configure(text=f"Prêt ({self.current_provider})", text_color="green")
+            self.status_label.configure(
+                text=f"Prêt ({self.current_provider} - {service.model_name})",
+                text_color="green",
+            )
 
     def _on_provider_change(self, selected_provider: str) -> None:
         self.current_provider = selected_provider
+        self._refresh_model_options()
         self._apply_service_and_persona()
+
+    def _on_model_change(self, selected_model: str) -> None:
+        self.current_service.set_model(selected_model)
+        self._apply_service_and_persona()
+        self._append_system_msg(
+            f"Modèle actif modifié -> {self.current_service.provider_name}"
+        )
 
     def _on_persona_change(self, selected_name: str) -> None:
         for persona in self.personas.values():
@@ -178,7 +218,8 @@ class GeminiChatGUI(ctk.CTk):
 
         self.send_button.configure(state="disabled")
         self.status_label.configure(
-            text=f"{self.current_provider} réfléchit...", text_color="yellow"
+            text=f"{self.current_service.provider_name} réfléchit...",
+            text_color="yellow",
         )
 
         threading.Thread(
@@ -196,7 +237,10 @@ class GeminiChatGUI(ctk.CTk):
             response_text,
         )
         self.send_button.configure(state="normal")
-        self.status_label.configure(text=f"Prêt ({self.current_provider})", text_color="green")
+        self.status_label.configure(
+            text=f"Prêt ({self.current_provider} - {self.current_service.model_name})",
+            text_color="green",
+        )
 
     def _save_chat(self) -> None:
         history = self.current_service.get_history()
