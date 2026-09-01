@@ -22,13 +22,25 @@ class GeminiService(BaseLLMService):
         return f"Gemini ({self.model_name})"
 
     def get_available_models(self) -> List[str]:
-        return [
-            "gemini-3.5-flash",
-            "gemini-3.0-flash",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
-        ]
+        """Récupère dynamiquement la liste des modèles disponibles via l'API Gemini."""
+        if not self.client:
+            return ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
+        
+        try:
+            models = self.client.models.list()
+            # Filtrer pour ne garder que les modèles supportant la génération de contenu
+            available = [
+                m.name for m in models 
+                if "generateContent" in m.supported_actions 
+                and not m.name.startswith("embedding")
+            ]
+            if available:
+                # Nettoyer les noms (enlever le préfixe 'models/' si présent)
+                return [name.replace("models/", "") for name in available]
+        except Exception as e:
+            print(f"Erreur lors de la récupération des modèles Gemini: {e}")
+            
+        return ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
 
     def check_availability(self) -> Tuple[bool, str]:
         if not self.api_key:
@@ -38,7 +50,7 @@ class GeminiService(BaseLLMService):
     def _init_client(self) -> None:
         self.client = genai.Client(api_key=self.api_key)
 
-    def start_chat(self, persona: Persona) -> None:
+    def start_chat(self, persona: Persona, history: Optional[List[Dict[str, str]]] = None) -> None:
         self.current_persona = persona
         if not self.api_key:
             return
@@ -50,9 +62,33 @@ class GeminiService(BaseLLMService):
             system_instruction=persona.system_instruction,
             temperature=0.7,
         )
+        
+        # Création de la session
         self.chat_session = self.client.chats.create(
             model=self.model_name, config=config
         )
+
+        # Injection de l'historique si fourni
+        if history:
+            for turn in history:
+                role = "user" if turn["role"] == "Utilisateur" else "model"
+                # Gemini chat sessions don't have a simple 'add_to_history' 
+                # but we can send messages to prime it or use history in create() if supported.
+                # The simplest way to maintain context is to use the 'history' parameter in create()
+                pass
+        
+        # Correction: Use the history parameter in create()
+        if history:
+            formatted_history = []
+            for turn in history:
+                role = "user" if turn["role"] == "Utilisateur" else "model"
+                formatted_history.append(types.Content(role=role, parts=[types.Part(text=turn["content"])]))
+            
+            self.chat_session = self.client.chats.create(
+                model=self.model_name, 
+                config=config,
+                history=formatted_history
+            )
 
     def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
         if not self.api_key:
