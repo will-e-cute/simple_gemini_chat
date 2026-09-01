@@ -1,21 +1,38 @@
+import sys
 from pathlib import Path
-import threading
-from tkinter import filedialog
 from typing import Dict, List, Optional
-import customtkinter as ctk
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
+    QLabel, QComboBox, QPushButton, QTextEdit, QLineEdit, 
+    QFileDialog, QScrollArea, QFrame, QSizePolicy
+)
+from PySide6.QtCore import Qt, QSize, Signal, Slot, QThread
+from PySide6.QtGui import QFont, QColor, QPalette
+
 from src.base_client import BaseLLMService
 from src.config import AppConfig, Persona
 from src.export import MarkdownExporter
 from src.file_processor import FileProcessor
 from src.gemini_client import GeminiService
 from src.ollama_client import OllamaService
-from src.persona_editor import PersonaEditorWindow
+from src.persona_editor import PersonaEditorWindow # Will be migrated soon
 
-ctk.set_appearance_mode("Dark")
-ctk.set_default_color_theme("blue")
+class Worker(QThread):
+    """Thread pour gérer les appels LLM sans bloquer l'UI."""
+    finished = Signal(str)
+    
+    def __init__(self, service, message, files):
+        super().__init__()
+        self.service = service
+        self.message = message
+        self.files = files
 
+    def run(self):
+        response = self.service.send_message(self.message, files=self.files)
+        self.finished.emit(response)
 
-class GeminiChatGUI(ctk.CTk):
+class GeminiChatPySide(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
 
@@ -24,7 +41,6 @@ class GeminiChatGUI(ctk.CTk):
         self.current_persona: Persona = list(self.personas.values())[0]
         self.attached_files: List[Path] = []
 
-        # Initialisation des services LLM
         self.services: Dict[str, BaseLLMService] = {
             "Gemini": GeminiService(
                 api_key=self.config.api_key,
@@ -36,445 +52,329 @@ class GeminiChatGUI(ctk.CTk):
             ),
         }
 
-        # Déterminer le fournisseur initial
         self.current_provider = (
             "Ollama" if self.config.default_provider == "ollama" else "Gemini"
         )
 
-        self.title("AI Agent Studio (Gemini & Ollama)")
-        self.geometry("960x720")
-        self.minsize(760, 540)
+        self.setWindowTitle("AI Agent Studio (PySide6)")
+        self.resize(1000, 750)
+        self.setMinimumSize(800, 600)
 
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
-
-        # Bouton de bascule du menu
-        self.toggle_sidebar_button = ctk.CTkButton(
-            self, text="☰", width=40, height=40, command=self._toggle_sidebar,
-            fg_color="transparent", hover_color="#3A3D40", text_color="white"
-        )
-        self.toggle_sidebar_button.place(x=10, y=10)
-        
-        # Initialiser l'état de visibilité
-        self.sidebar_visible = True
-
-        self._build_sidebar()
-        self._build_chat_area()
+        self._setup_style()
+        self._init_ui()
         self._init_app_state()
 
+    def _setup_style(self):
+        self.setStyleSheet("""
+            QMainWindow { background-color: #1E1E1E; }
+            QWidget { color: #E0E0E0; font-family: 'Segoe UI', Arial; }
+            
+            #Sidebar { 
+                background-color: #252526; 
+                border-right: 1px solid #333333;
+            }
+            
+            QLabel { font-size: 13px; }
+            .BoldLabel { font-weight: bold; font-size: 15px; }
+            
+            QLineEdit, QComboBox, QTextEdit { 
+                background-color: #3C3C3C; 
+                border: 1px solid #555555; 
+                border-radius: 4px; 
+                padding: 5px; 
+                color: white;
+            }
+            
+            QPushButton { 
+                background-color: #0E639C; 
+                border: none; 
+                border-radius: 4px; 
+                padding: 8px; 
+                font-weight: bold; 
+            }
+            QPushButton:hover { background-color: #1177bb; }
+            QPushButton#SecondaryButton { background-color: #3A3D40; }
+            QPushButton#SecondaryButton:hover { background-color: #4F5357; }
+            
+            #ChatDisplay { 
+                background-color: #1E1E1E; 
+                border: none; 
+                font-size: 14px; 
+            }
+        """)
+
+    def _init_ui(self) -> None:
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        self.main_layout = QHBoxLayout(central_widget)
+        self.main_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_layout.setSpacing(0)
+
+        # --- SIDEBAR ---
+        self.sidebar = QWidget()
+        self.sidebar.setObjectName("Sidebar")
+        self.sidebar.setFixedWidth(260)
+        self.sidebar_layout = QVBoxLayout(self.sidebar)
+        self.sidebar_layout.setContentsMargins(15, 20, 15, 20)
+        self.sidebar_layout.setSpacing(15)
+
+        # Logo
+        logo = QLabel("AI Agent Studio")
+        logo.setObjectName("LogoLabel")
+        logo.setStyleSheet("font-weight: bold; font-size: 18px; margin-bottom: 10px;")
+        self.sidebar_layout.addWidget(logo, alignment=Qt.AlignCenter)
+
+        # Provider
+        self.sidebar_layout.addWidget(QLabel("Fournisseur d'IA :"))
+        self.provider_combo = QComboBox()
+        self.provider_combo.addItems(["Gemini", "Ollama"])
+        self.provider_combo.setCurrentText(self.current_provider)
+        self.provider_combo.currentTextChanged.connect(self._on_provider_change)
+        self.sidebar_layout.addWidget(self.provider_combo)
+
+        # Model
+        self.sidebar_layout.addWidget(QLabel("Modèle IA :"))
+        self.model_combo = QComboBox()
+        self.model_combo.currentTextChanged.connect(self._on_model_change)
+        self.sidebar_layout.addWidget(self.model_combo)
+
+        # Persona
+        self.sidebar_layout.addWidget(QLabel("Sélection du Persona :"))
+        self.persona_combo = QComboBox()
+        # --- FIX: Load personas into the combo box ---
+        self.persona_combo.addItems([p.name for p in self.personas.values()])
+        self.persona_combo.currentTextChanged.connect(self._on_persona_change)
+        self.sidebar_layout.addWidget(self.persona_combo)
+
+        # Editor Button
+        self.edit_personas_btn = QPushButton("⚙️ Éditer Personas")
+        self.edit_personas_btn.setObjectName("SecondaryButton")
+        self.edit_personas_btn.clicked.connect(self._open_persona_editor)
+        self.sidebar_layout.addWidget(self.edit_personas_btn)
+
+        # Export Button
+        self.save_btn = QPushButton("💾 Sauvegarder (MD)")
+        self.save_btn.clicked.connect(self._save_chat)
+        self.sidebar_layout.addWidget(self.save_btn)
+
+        self.sidebar_layout.addStretch()
+
+        # Status
+        self.status_label = QLabel("Prêt")
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("font-size: 11px; color: #AAAAAA;")
+        self.sidebar_layout.addWidget(self.status_label)
+
+        # --- MAIN AREA ---
+        self.content_area = QWidget()
+        self.content_layout = QVBoxLayout(self.content_area)
+        self.content_layout.setContentsMargins(10, 10, 10, 10)
+
+        # Toggle Button (Top Left)
+        self.toggle_btn = QPushButton("☰")
+        self.toggle_btn.setFixedWidth(40)
+        self.toggle_btn.setStyleSheet("background-color: transparent; font-size: 20px;")
+        self.toggle_btn.clicked.connect(self._toggle_sidebar)
+        self.content_layout.addWidget(self.toggle_btn, alignment=Qt.AlignLeft)
+
+        # Chat Display
+        self.chat_display = QTextEdit()
+        self.chat_display.setObjectName("ChatDisplay")
+        self.chat_display.setReadOnly(True)
+        self.content_layout.addWidget(self.chat_display)
+
+        # Attachments Area
+        self.attachments_widget = QWidget()
+        self.attachments_layout = QHBoxLayout(self.attachments_widget)
+        self.attachments_layout.setContentsMargins(0, 0, 0, 0)
+        self.attachments_layout.setSpacing(5)
+        self.attachments_widget.setVisible(False)
+        self.content_layout.addWidget(self.attachments_widget)
+
+        # Input Area
+        self.input_frame = QWidget()
+        self.input_layout = QHBoxLayout(self.input_frame)
+        
+        self.attach_btn = QPushButton("📎 Joindre")
+        self.attach_btn.setObjectName("SecondaryButton")
+        self.attach_btn.clicked.connect(self._pick_files)
+        
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText("Tapez votre message...")
+        self.entry.returnPressed.connect(self._send_message)
+        
+        self.send_btn = QPushButton("Envoyer")
+        
+        self.input_layout.addWidget(self.attach_btn)
+        self.input_layout.addWidget(self.entry)
+        self.input_layout.addWidget(self.send_btn)
+        self.send_btn.clicked.connect(self._send_message)
+        
+        self.content_layout.addWidget(self.input_frame)
+
+        # Add to main layout
+        self.main_layout.addWidget(self.sidebar)
+        self.main_layout.addWidget(self.content_area)
+
     def _toggle_sidebar(self) -> None:
-        if not hasattr(self, "sidebar_visible") or self.sidebar_visible:
-            self.sidebar.grid_remove()
-            self.toggle_sidebar_button.configure(text="➡")
-            self.sidebar_visible = False
-        else:
-            self.sidebar.grid()
-            self.toggle_sidebar_button.configure(text="☰")
-            self.sidebar_visible = True
+        visible = self.sidebar.isVisible()
+        self.sidebar.setVisible(not visible)
+        self.toggle_btn.setText("☰" if not visible else "➡")
 
     @property
     def current_service(self) -> BaseLLMService:
         return self.services[self.current_provider]
-
-    def _build_sidebar(self) -> None:
-        self.sidebar = ctk.CTkFrame(self, width=240, corner_radius=0)
-        self.sidebar.grid(row=0, column=0, sticky="nsew", padx=0, pady=0)
-        self.sidebar.grid_rowconfigure(9, weight=1)
-
-        self.logo_label = ctk.CTkLabel(
-            self.sidebar,
-            text="AI Agent Studio",
-            font=ctk.CTkFont(size=18, weight="bold"),
-        )
-        self.logo_label.grid(row=0, column=0, padx=20, pady=(20, 15))
-
-        # 1. Sélecteur de Fournisseur (Gemini / Ollama)
-        self.provider_label = ctk.CTkLabel(
-            self.sidebar, text="Fournisseur d'IA :", anchor="w"
-        )
-        self.provider_label.grid(row=1, column=0, padx=20, pady=(5, 0), sticky="w")
-
-        self.provider_selector = ctk.CTkSegmentedButton(
-            self.sidebar,
-            values=["Gemini", "Ollama"],
-            command=self._on_provider_change,
-        )
-        self.provider_selector.set(self.current_provider)
-        self.provider_selector.grid(
-            row=2, column=0, padx=20, pady=(5, 12), sticky="ew"
-        )
-
-        # 2. Sélecteur Dynamique de Modèle (ex: gemini-3.5-flash, llama3, etc.)
-        self.model_label = ctk.CTkLabel(
-            self.sidebar, text="Modèle IA :", anchor="w"
-        )
-        self.model_label.grid(row=3, column=0, padx=20, pady=(5, 0), sticky="w")
-
-        self.model_dropdown = ctk.CTkOptionMenu(
-            self.sidebar,
-            values=[self.current_service.model_name],
-            command=self._on_model_change,
-        )
-        self.model_dropdown.grid(
-            row=4, column=0, padx=20, pady=(5, 12), sticky="ew"
-        )
-
-        # 3. Sélecteur de Persona
-        self.persona_label = ctk.CTkLabel(
-            self.sidebar, text="Sélection du Persona :", anchor="w"
-        )
-        self.persona_label.grid(row=5, column=0, padx=20, pady=(5, 0), sticky="w")
-
-        persona_names = [p.name for p in self.personas.values()]
-        self.persona_dropdown = ctk.CTkOptionMenu(
-            self.sidebar, values=persona_names, command=self._on_persona_change
-        )
-        self.persona_dropdown.grid(
-            row=6, column=0, padx=20, pady=(5, 18), sticky="ew"
-        )
-
-        # Bouton d'édition des Personas
-        self.edit_personas_button = ctk.CTkButton(
-            self.sidebar, text="⚙️ Éditer Personas", fg_color="#3A3D40", hover_color="#4F5357", command=self._open_persona_editor
-        )
-        self.edit_personas_button.grid(row=7, column=0, padx=20, pady=(0, 10), sticky="ew")
-
-        # 4. Bouton d'export
-        self.save_button = ctk.CTkButton(
-            self.sidebar, text="💾 Sauvegarder (MD)", command=self._save_chat
-        )
-        self.save_button.grid(row=8, column=0, padx=20, pady=10, sticky="ew")
-
-        # 5. Label de statut
-        self.status_label = ctk.CTkLabel(
-            self.sidebar, text="", font=ctk.CTkFont(size=11), wraplength=200
-        )
-        self.status_label.grid(row=10, column=0, padx=20, pady=20, sticky="ew")
-
-    def _build_chat_area(self) -> None:
-        self.main_frame = ctk.CTkFrame(self, corner_radius=0)
-        self.main_frame.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
-        self.main_frame.grid_columnconfigure(0, weight=1)
-        self.main_frame.grid_rowconfigure(0, weight=1)
-
-        self.chat_display = ctk.CTkTextbox(
-            self.main_frame, font=ctk.CTkFont(size=15), wrap="word"
-        )
-        self.chat_display.grid(row=0, column=0, padx=10, pady=(10, 5), sticky="nsew")
-
-        # Configuration des couleurs des messages via les tags
-        self.chat_display.tag_config("user", foreground="#4DA6FF")
-        self.chat_display.tag_config("agent", foreground="#2CC985")
-        self.chat_display.tag_config("system", foreground="#E5A93C")
-
-        # Zone d'aperçu des pièces jointes (au-dessus du champ de saisie)
-        self.attachments_frame = ctk.CTkScrollableFrame(
-            self.main_frame, height=36, orientation="horizontal"
-        )
-        self.attachments_frame.grid(row=1, column=0, padx=10, pady=(0, 5), sticky="ew")
-        self.attachments_frame.grid_remove()  # Masqué par défaut
-
-        self.input_frame = ctk.CTkFrame(self.main_frame)
-        self.input_frame.grid(row=2, column=0, padx=10, pady=(5, 10), sticky="ew")
-        self.input_frame.grid_columnconfigure(1, weight=1)
-
-        # Bouton d'ajout de fichiers
-        self.attach_button = ctk.CTkButton(
-            self.input_frame,
-            text="📎 Joindre",
-            width=85,
-            fg_color="#3A3D40",
-            hover_color="#4F5357",
-            command=self._pick_files,
-        )
-        self.attach_button.grid(row=0, column=0, padx=(10, 5), pady=10)
-
-        self.entry = ctk.CTkEntry(
-            self.input_frame, placeholder_text="Tapez votre message ou joignez un fichier..."
-        )
-        self.entry.grid(row=0, column=1, padx=5, pady=10, sticky="ew")
-        self.entry.bind("<Return>", lambda e: self._send_message())
-
-        self.send_button = ctk.CTkButton(
-            self.input_frame, text="Envoyer", width=100, command=self._send_message
-        )
-        self.send_button.grid(row=0, column=2, padx=(5, 10), pady=10)
 
     def _init_app_state(self) -> None:
         self._refresh_model_options()
         self._apply_service_and_persona()
 
     def _refresh_model_options(self) -> None:
-        """Récupère les modèles disponibles pour le fournisseur actif et met à jour le menu."""
-        models: List[str] = self.current_service.get_available_models()
-        if not models:
-            models = [self.current_service.model_name]
-
-        self.model_dropdown.configure(values=models)
+        models = self.current_service.get_available_models()
+        self.model_combo.clear()
+        self.model_combo.addItems(models)
         if self.current_service.model_name in models:
-            self.model_dropdown.set(self.current_service.model_name)
-        else:
-            self.model_dropdown.set(models[0])
-            self.current_service.set_model(models[0])
+            self.model_combo.setCurrentText(self.current_service.model_name)
 
     def _apply_service_and_persona(self) -> None:
         service = self.current_service
         is_ready, message = service.check_availability()
 
         if not is_ready:
-            self._append_system_msg(f"ATTENTION [{service.provider_name}] : {message}")
-            self.status_label.configure(text=message, text_color="red")
+            self._append_system_msg(f"ATTENTION: {message}")
+            self.status_label.setText(message)
+            self.status_label.setStyleSheet("color: red;")
         else:
-            # Récupérer l'historique global avant de redémarrer le chat
-            global_history = []
-            # On tente de récupérer l'historique du service précédent s'il existe
-            # Pour simplifier, on peut maintenir un historique centralisé ou 
-            # demander au service actuel son historique avant le reset.
-            # Ici, on récupère l'historique du service qui était actif.
-            # Comme current_provider change juste avant, on doit être prudent.
-            
-            # Stratégie : On utilise l'historique du service qui a été utilisé en dernier
-            # Mais comme on ne sait pas lequel, on peut essayer de le récupérer 
-            # depuis l'un des services. 
-            # Mieux : on passe l'historique actuel du service actif avant le changement.
-            
-            # Pour l'instant, on récupère l'historique du service actif
-            # (qui est peut-être déjà le nouveau, donc vide, ou l'ancien)
-            # Pour être robuste, on pourrait stocker l'historique dans GeminiChatGUI
-            
-            # Pour cette implémentation, on récupère l'historique du service
-            # avant d'appeler start_chat.
             history = service.get_history()
             service.start_chat(self.current_persona, history=history)
-            
-            self._append_system_msg(
-                f"Agent actif : {self.current_persona.name} | Moteur : {service.provider_name}"
-            )
-            self.status_label.configure(
-                text=f"Prêt ({self.current_provider} - {service.model_name})",
-                text_color="green",
-            )
+            self._append_system_msg(f"Agent actif : {self.current_persona.name} | Moteur : {service.provider_name}")
+            self.status_label.setText(f"Prêt ({self.current_provider})")
+            self.status_label.setStyleSheet("color: green;")
 
-    def _on_provider_change(self, selected_provider: str) -> None:
-        # Sauvegarder l'historique du fournisseur actuel avant de changer
-        current_history = self.current_service.get_history()
-        
-        self.current_provider = selected_provider
+    def _on_provider_change(self, provider: str) -> None:
+        history = self.current_service.get_history()
+        self.current_provider = provider
         self._refresh_model_options()
         
-        # Appliquer le nouveau service avec l'ancien historique
         service = self.current_service
-        service.start_chat(self.current_persona, history=current_history)
-        
-        # Mettre à jour le statut et les messages
-        is_ready, message = service.check_availability()
-        if is_ready:
-            self._append_system_msg(
-                f"Changement de moteur -> {service.provider_name} (Contexte préservé)"
-            )
-            self.status_label.configure(
-                text=f"Prêt ({self.current_provider} - {service.model_name})",
-                text_color="green",
-            )
-        else:
-            self.status_label.configure(text=message, text_color="red")
+        service.start_chat(self.current_persona, history=history)
+        self._append_system_msg(f"Changement de moteur -> {service.provider_name} (Contexte préservé)")
+        self._apply_service_and_persona()
 
-    def _on_model_change(self, selected_model: str) -> None:
-        # Sauvegarder l'historique actuel
-        current_history = self.current_service.get_history()
-        
-        self.current_service.set_model(selected_model)
-        
-        # Redémarrer le chat avec l'historique préservé
-        self.current_service.start_chat(self.current_persona, history=current_history)
-        
-        self._append_system_msg(
-            f"Modèle actif modifié -> {self.current_service.provider_name} (Contexte préservé)"
-        )
-        self.status_label.configure(
-            text=f"Prêt ({self.current_provider} - {self.current_service.model_name})",
-            text_color="green",
-        )
+    def _on_model_change(self, model: str) -> None:
+        history = self.current_service.get_history()
+        self.current_service.set_model(model)
+        self.current_service.start_chat(self.current_persona, history=history)
+        self._append_system_msg(f"Modèle modifié -> {model} (Contexte préservé)")
 
-    def _on_persona_change(self, selected_name: str) -> None:
-        # Sauvegarder l'historique actuel
-        current_history = self.current_service.get_history()
-        
-        for persona in self.personas.values():
-            if persona.name == selected_name:
-                self.current_persona = persona
+    def _on_persona_change(self, name: str) -> None:
+        history = self.current_service.get_history()
+        for p in self.personas.values():
+            if p.name == name:
+                self.current_persona = p
                 break
-
-        self.current_service.start_chat(self.current_persona, history=current_history)
-        self._append_system_msg(
-            f"Changement d'agent -> {self.current_persona.name} ({self.current_service.provider_name}) (Contexte préservé)"
-        )
-
-    def _open_persona_editor(self) -> None:
-        PersonaEditorWindow(self, self.config, self._update_personas_after_edit)
-
-    def _update_personas_after_edit(self, updated_personas: Dict[str, Persona]) -> None:
-        self.personas = updated_personas
-        persona_names = [p.name for p in self.personas.values()]
-        self.persona_dropdown.configure(values=persona_names)
-        self.persona_dropdown.set(self.current_persona.name if self.current_persona.name in persona_names else persona_names[0])
-        self._append_system_msg("Liste des personas mise à jour.")
+        self.current_service.start_chat(self.current_persona, history=history)
+        self._append_system_msg(f"Changement d'agent -> {self.current_persona.name} (Contexte préservé)")
 
     def _pick_files(self) -> None:
-        selected_paths = filedialog.askopenfilenames(
-            title="Sélectionner des fichiers à joindre",
-            filetypes=[
-                (
-                    "Tous les fichiers supportés",
-                    "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.csv;*.xlsx;*.xls;*.txt",
-                ),
-                ("Images (PNG, JPG, WEBP...)", "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif"),
-                ("Fichiers CSV (*.csv)", "*.csv"),
-                ("Fichiers Excel (*.xlsx, *.xls)", "*.xlsx;*.xls"),
-                ("Tous les fichiers (*.*)", "*.*"),
-            ],
-        )
-        if not selected_paths:
-            return
-
-        for p_str in selected_paths:
-            path_obj = Path(p_str)
-            if path_obj not in self.attached_files:
-                self.attached_files.append(path_obj)
-
-        self._update_attachments_ui()
-
-    def _remove_attached_file(self, file_path: Path) -> None:
-        if file_path in self.attached_files:
-            self.attached_files.remove(file_path)
+        files, _ = QFileDialog.getOpenFileNames(self, "Sélectionner des fichiers")
+        if files:
+            for f in files:
+                p = Path(f)
+                if p not in self.attached_files:
+                    self.attached_files.append(p)
             self._update_attachments_ui()
 
     def _update_attachments_ui(self) -> None:
-        # Nettoyer les widgets précédents
-        for child in self.attachments_frame.winfo_children():
-            child.destroy()
+        while self.attachments_layout.count():
+            item = self.attachments_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
 
         if not self.attached_files:
-            self.attachments_frame.grid_remove()
+            self.attachments_widget.setVisible(False)
             return
 
-        self.attachments_frame.grid()
+        self.attachments_widget.setVisible(True)
         for fpath in self.attached_files:
-            try:
-                processed = FileProcessor.process_file(fpath)
-                label_text = processed.badge_label
-            except Exception:
-                label_text = f"📎 {fpath.name}"
+            chip = QWidget()
+            chip.setFixedWidth(120)
+            layout = QHBoxLayout(chip)
+            layout.setContentsMargins(5, 2, 5, 2)
+            
+            lbl = QLabel(f"📎 {fpath.name}")
+            lbl.setStyleSheet("font-size: 10px;")
+            
+            del_btn = QPushButton("✕")
+            del_btn.setFixedWidth(20)
+            del_btn.clicked.connect(lambda checked=False, p=fpath: self._remove_file(p))
+            
+            layout.addWidget(lbl)
+            layout.addWidget(del_btn)
+            self.attachments_layout.addWidget(chip)
 
-            chip = ctk.CTkFrame(self.attachments_frame, fg_color="#2B2D30", corner_radius=6)
-            chip.pack(side="left", padx=4, pady=2)
-
-            lbl = ctk.CTkLabel(
-                chip, text=label_text, font=ctk.CTkFont(size=12)
-            )
-            lbl.pack(side="left", padx=(8, 4), pady=2)
-
-            del_btn = ctk.CTkButton(
-                chip,
-                text="✕",
-                width=18,
-                height=18,
-                fg_color="transparent",
-                hover_color="#C0392B",
-                text_color="#E74C3C",
-                font=ctk.CTkFont(size=11, weight="bold"),
-                command=lambda p=fpath: self._remove_attached_file(p),
-            )
-            del_btn.pack(side="right", padx=(2, 6), pady=2)
+    def _remove_file(self, path: Path):
+        if path in self.attached_files:
+            self.attached_files.remove(path)
+            self._update_attachments_ui()
 
     def _send_message(self) -> None:
-        user_text = self.entry.get().strip()
-        files_to_send = list(self.attached_files)
+        text = self.entry.text().strip()
+        files = list(self.attached_files)
+        if not text and not files: return
 
-        if not user_text and not files_to_send:
-            return
-
-        self.entry.delete(0, "end")
+        self.entry.clear()
+        self._append_user_msg(text if not files else f"[📎 Fichiers joints]\n{text}")
         self.attached_files.clear()
         self._update_attachments_ui()
 
-        # Affichage du message dans la console de chat
-        if files_to_send:
-            file_names = ", ".join([f.name for f in files_to_send])
-            if user_text:
-                display_msg = f"[📎 Fichiers joints : {file_names}]\n{user_text}"
-            else:
-                display_msg = f"[📎 Fichiers joints : {file_names}]"
-        else:
-            display_msg = user_text
+        self.send_btn.setEnabled(False)
+        self.status_label.setText("L'IA réfléchit...")
+        
+        self.worker = Worker(self.current_service, text, files)
+        self.worker.finished.connect(self._handle_response)
+        self.worker.start()
 
-        self._append_user_msg(display_msg)
+    def _handle_response(self, response: str):
+        self._append_agent_msg(self.current_service.provider_name, self.current_persona.name, response)
+        self.send_btn.setEnabled(True)
+        self.status_label.setText(f"Prêt ({self.current_provider})")
 
-        self.send_button.configure(state="disabled")
-        self.attach_button.configure(state="disabled")
-        self.status_label.configure(
-            text=f"{self.current_service.provider_name} réfléchit...",
-            text_color="yellow",
-        )
+    def _append_user_msg(self, msg: str):
+        self.chat_display.append(f"<b style='color:#4DA6FF;'>👤 Vous:</b><br>{msg}<br>")
 
-        threading.Thread(
-            target=self._async_send_worker,
-            args=(user_text, files_to_send),
-            daemon=True,
-        ).start()
+    def _append_agent_msg(self, provider: str, persona: str, msg: str):
+        self.chat_display.append(f"<b style='color:#2CC985;'>🤖 {provider} [{persona}]:</b><br>{msg}<br>")
 
-    def _async_send_worker(self, message: str, files: List[Path]) -> None:
-        response_text = self.current_service.send_message(message, files=files)
-        self.after(0, self._handle_response, response_text)
-
-    def _handle_response(self, response_text: str) -> None:
-        self._append_agent_msg(
-            self.current_service.provider_name,
-            self.current_persona.name,
-            response_text,
-        )
-        self.send_button.configure(state="normal")
-        self.attach_button.configure(state="normal")
-        self.status_label.configure(
-            text=f"Prêt ({self.current_provider} - {self.current_service.model_name})",
-            text_color="green",
-        )
+    def _append_system_msg(self, msg: str):
+        self.chat_display.append(f"<i style='color:#E5A93C;'>⚙️ System: {msg}</i><br>")
 
     def _save_chat(self) -> None:
         history = self.current_service.get_history()
-        if not history:
-            self.status_label.configure(text="Rien à exporter", text_color="orange")
-            return
+        if not history: return
+        path = MarkdownExporter.export(history, self.current_persona.name, self.current_provider)
+        self._append_system_msg(f"Export réussi : {path}")
 
-        filepath = MarkdownExporter.export(
-            history=history,
-            persona_name=self.current_persona.name,
-            provider_name=self.current_service.provider_name,
-        )
-        self._append_system_msg(f"Export réussi : {filepath}")
-        self.status_label.configure(text="Discussion sauvegardée", text_color="green")
+    def _open_persona_editor(self) -> None:
+        self.editor = PersonaEditorWindow(self, self.config, self._update_personas_after_edit)
+        self.editor.show()
 
-    def _append_user_msg(self, msg: str) -> None:
-        self.chat_display.configure(state="normal")
-        self.chat_display.insert("end", f"\n👤 Vous:\n{msg}\n", "user")
-        self.chat_display.configure(state="disabled")
-        self.chat_display.see("end")
-
-    def _append_agent_msg(self, provider_name: str, persona_name: str, msg: str) -> None:
-        self.chat_display.configure(state="normal")
-        self.chat_display.insert(
-            "end", f"\n🤖 {provider_name} [{persona_name}]:\n{msg}\n", "agent"
-        )
-        self.chat_display.configure(state="disabled")
-        self.chat_display.see("end")
-
-    def _append_system_msg(self, msg: str) -> None:
-        self.chat_display.configure(state="normal")
-        self.chat_display.insert("end", f"\n⚙️ System: {msg}\n", "system")
-        self.chat_display.configure(state="disabled")
-        self.chat_display.see("end")
-
+    def _update_personas_after_edit(self, updated_personas: Dict[str, Persona]) -> None:
+        self.personas = updated_personas
+        # Update the dropdown
+        self.persona_combo.clear()
+        self.persona_combo.addItems([p.name for p in self.personas.values()])
+        
+        # Try to keep the current persona selected
+        current_name = self.current_persona.name
+        index = self.persona_combo.findText(current_name)
+        if index != -1:
+            self.persona_combo.setCurrentIndex(index)
+        
+        self._append_system_msg("Liste des personas mise à jour.")
 
 if __name__ == "__main__":
-    app = GeminiChatGUI()
-    app.mainloop()
+    app = QApplication(sys.argv)
+    window = GeminiChatPySide()
+    window.show()
+    sys.exit(app.exec())
