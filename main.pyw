@@ -343,10 +343,12 @@ class GeminiChatPySide(QMainWindow):
         self.status_label.setText(f"Prêt ({self.current_provider})")
 
     def _append_user_msg(self, msg: str):
-        self.chat_display.append(f"<b style='color:#4DA6FF;'>👤 Vous:</b><br>{msg}<br>")
+        formatted_msg = msg.replace('\n', '<br>')
+        self.chat_display.append(f"<b style='color:#4DA6FF;'>👤 Vous:</b><br>{formatted_msg}<br><br>")
 
     def _append_agent_msg(self, provider: str, persona: str, msg: str):
-        self.chat_display.append(f"<b style='color:#2CC985;'>🤖 {provider} [{persona}]:</b><br>{msg}<br>")
+        formatted_msg = msg.replace('\n', '<br>')
+        self.chat_display.append(f"<b style='color:#2CC985;'>🤖 {provider} [{persona}]:</b><br>{formatted_msg}<br><br>")
 
     def _append_system_msg(self, msg: str):
         self.chat_display.append(f"<i style='color:#E5A93C;'>⚙️ System: {msg}</i><br>")
