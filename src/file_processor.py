@@ -8,6 +8,7 @@ import pandas as pd
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 CSV_EXTENSIONS = {".csv"}
 EXCEL_EXTENSIONS = {".xlsx", ".xls"}
+PDF_EXTENSIONS = {".pdf"}
 
 
 class ProcessedFile:
@@ -21,7 +22,7 @@ class ProcessedFile:
     ) -> None:
         self.path = path
         self.filename = path.name
-        self.file_type = file_type  # "image", "csv", "excel", "text", "binary"
+        self.file_type = file_type  # "image", "pdf", "csv", "excel", "text", "binary"
         self.mime_type = mime_type
         self.raw_bytes = raw_bytes
         self.text_representation = text_representation
@@ -29,6 +30,10 @@ class ProcessedFile:
     @property
     def is_image(self) -> bool:
         return self.file_type == "image"
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.file_type == "pdf"
 
     @property
     def is_tabular(self) -> bool:
@@ -52,6 +57,8 @@ class ProcessedFile:
     def badge_label(self) -> str:
         if self.is_image:
             icon = "🖼️"
+        elif self.is_pdf:
+            icon = "📕"
         elif self.file_type == "csv":
             icon = "📄"
         elif self.file_type == "excel":
@@ -85,6 +92,15 @@ class FileProcessor:
                 text_representation=f"[Image attachée : {path.name}]",
             )
 
+        elif ext in PDF_EXTENSIONS:
+            return ProcessedFile(
+                path=path,
+                file_type="pdf",
+                mime_type="application/pdf",
+                raw_bytes=raw_bytes,
+                text_representation=f"[Document PDF joint : {path.name}]",
+            )
+
         elif ext in CSV_EXTENSIONS:
             text_repr = FileProcessor._parse_csv(path)
             return ProcessedFile(
@@ -112,8 +128,15 @@ class FileProcessor:
 
         else:
             mime_type, _ = mimetypes.guess_type(str(path))
-            try:
-                text_content = raw_bytes.decode("utf-8")
+            text_content = None
+            for enc in ("utf-8", "cp1252", "latin-1"):
+                try:
+                    text_content = raw_bytes.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+
+            if text_content is not None:
                 return ProcessedFile(
                     path=path,
                     file_type="text",
@@ -121,7 +144,7 @@ class FileProcessor:
                     raw_bytes=raw_bytes,
                     text_representation=f"--- Fichier: {path.name} ---\n```\n{text_content}\n```",
                 )
-            except UnicodeDecodeError:
+            else:
                 return ProcessedFile(
                     path=path,
                     file_type="binary",

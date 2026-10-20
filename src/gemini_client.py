@@ -62,33 +62,18 @@ class GeminiService(BaseLLMService):
             system_instruction=persona.system_instruction,
             temperature=0.7,
         )
-        
-        # Création de la session
-        self.chat_session = self.client.chats.create(
-            model=self.model_name, config=config
-        )
 
-        # Injection de l'historique si fourni
+        formatted_history = []
         if history:
-            for turn in history:
-                role = "user" if turn["role"] == "Utilisateur" else "model"
-                # Gemini chat sessions don't have a simple 'add_to_history' 
-                # but we can send messages to prime it or use history in create() if supported.
-                # The simplest way to maintain context is to use the 'history' parameter in create()
-                pass
-        
-        # Correction: Use the history parameter in create()
-        if history:
-            formatted_history = []
             for turn in history:
                 role = "user" if turn["role"] == "Utilisateur" else "model"
                 formatted_history.append(types.Content(role=role, parts=[types.Part(text=turn["content"])]))
-            
-            self.chat_session = self.client.chats.create(
-                model=self.model_name, 
-                config=config,
-                history=formatted_history
-            )
+
+        self.chat_session = self.client.chats.create(
+            model=self.model_name, 
+            config=config,
+            history=formatted_history if formatted_history else None
+        )
 
     def send_message(self, message: str, files: Optional[List[Path]] = None) -> str:
         if not self.api_key:
@@ -104,7 +89,7 @@ class GeminiService(BaseLLMService):
             if files:
                 for fpath in files:
                     processed = FileProcessor.process_file(fpath)
-                    if processed.is_image:
+                    if processed.is_image or processed.is_pdf:
                         contents.append(
                             types.Part.from_bytes(
                                 data=processed.raw_bytes,
@@ -136,7 +121,13 @@ class GeminiService(BaseLLMService):
             self._prune_history(payload)
 
             response = self.chat_session.send_message(payload)
-            return response.text or ""
+            if hasattr(response, "text") and response.text:
+                return response.text
+            elif hasattr(response, "candidates") and response.candidates:
+                candidate = response.candidates[0]
+                if hasattr(candidate, "content") and candidate.content and candidate.content.parts:
+                    return "".join(p.text for p in candidate.content.parts if getattr(p, "text", None))
+            return "[Réponse vide ou bloquée par les filtres de sécurité]"
         except Exception as e:
             return f"[Erreur API Gemini]: {str(e)}"
 
@@ -144,7 +135,7 @@ class GeminiService(BaseLLMService):
         if not self.chat_session:
             return
 
-        MAX_CONTEXT_CHARS = 32000
+        MAX_CONTEXT_CHARS = 200000
 
         # Calculate size of the new payload
         new_payload_size = 0

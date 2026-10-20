@@ -29,48 +29,73 @@ class PersonaEditorWindow(QDialog):
 
     def _setup_style(self):
         self.setStyleSheet("""
-            QDialog { background-color: #1E1E1E; color: #E0E0E0; }
-            QLabel { font-size: 13px; }
+            QDialog { background-color: #18191C; color: #E0E0E0; font-family: 'Segoe UI', Arial, sans-serif; }
+            QLabel { font-size: 13px; color: #CCCCCC; }
             QLineEdit, QTextEdit { 
-                background-color: #3C3C3C; 
-                border: 1px solid #555555; 
-                border-radius: 4px; 
-                padding: 5px; 
-                color: white; 
+                background-color: #27282D; 
+                border: 1px solid #383A40; 
+                border-radius: 6px; 
+                padding: 8px; 
+                color: #FFFFFF; 
+                font-size: 13px;
+            }
+            QLineEdit:focus, QTextEdit:focus {
+                border: 1px solid #0078D4;
             }
             QPushButton { 
-                background-color: #0E639C; 
+                background-color: #0078D4; 
+                color: white;
                 border: none; 
-                border-radius: 4px; 
-                padding: 8px; 
-                font-weight: bold; 
+                border-radius: 6px; 
+                padding: 8px 14px; 
+                font-weight: 600; 
+                font-size: 13px;
             }
-            QPushButton:hover { background-color: #1177bb; }
-            QPushButton#SecondaryButton { background-color: #3A3D40; }
-            QPushButton#SecondaryButton:hover { background-color: #4F5357; }
-            QPushButton#DeleteButton { background-color: #C0392B; }
-            QPushButton#DeleteButton:hover { background-color: #A93226; }
+            QPushButton:hover { background-color: #1084E3; }
+            QPushButton#SecondaryButton { background-color: #2B2D31; color: #E0E0E0; border: 1px solid #383A40; }
+            QPushButton#SecondaryButton:hover { background-color: #383A40; }
+            QPushButton#DeleteButton { background-color: #D32F2F; color: white; }
+            QPushButton#DeleteButton:hover { background-color: #B71C1C; }
+            QPushButton#DeleteButton:disabled { background-color: #333338; color: #666666; }
             
             QListWidget { 
-                background-color: #252526; 
-                border: 1px solid #333333; 
-                color: white; 
+                background-color: #1E1F24; 
+                border: 1px solid #2B2D31; 
+                border-radius: 6px;
+                color: #E0E0E0; 
                 font-size: 13px; 
+                padding: 4px;
             }
-            QListWidget::item:selected { background-color: #3E3E42; }
+            QListWidget::item {
+                padding: 8px;
+                border-radius: 4px;
+                margin-bottom: 2px;
+            }
+            QListWidget::item:hover {
+                background-color: #27282D;
+            }
+            QListWidget::item:selected { 
+                background-color: #0078D4; 
+                color: white;
+            }
         """)
 
     def _init_ui(self) -> None:
-        main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(10, 10, 10, 10)
-        main_layout.setSpacing(15)
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(16, 16, 16, 16)
+        outer_layout.setSpacing(12)
+
+        main_layout = QHBoxLayout()
+        main_layout.setSpacing(16)
 
         # --- LEFT PANEL: List of Personas ---
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
         
         list_label = QLabel("Personas")
-        list_label.setStyleSheet("font-weight: bold; font-size: 15px;")
+        list_label.setStyleSheet("font-weight: bold; font-size: 15px; color: #FFFFFF;")
         left_layout.addWidget(list_label)
 
         self.persona_list = QListWidget()
@@ -86,10 +111,11 @@ class PersonaEditorWindow(QDialog):
         # --- RIGHT PANEL: Editor ---
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(10)
 
         # Key
-        right_layout.addWidget(QLabel("Clé (ID unique, non modifiable après création) :"))
+        right_layout.addWidget(QLabel("Clé (ID unique) :"))
         self.key_entry = QLineEdit()
         self.key_entry.setReadOnly(True)
         right_layout.addWidget(self.key_entry)
@@ -126,17 +152,15 @@ class PersonaEditorWindow(QDialog):
         right_layout.addStretch()
         main_layout.addWidget(right_panel, 2)
 
-        # Global Save
-        self.global_save_btn = QPushButton("💾 Sauvegarder tout sur disque")
-        self.global_save_btn.setStyleSheet("background-color: green; color: white;")
-        self.global_save_btn.clicked.connect(self._save_to_disk)
-        
-        # We put the global save button at the bottom of the dialog
-        outer_layout = QVBoxLayout(self)
         outer_layout.addLayout(main_layout)
-        
+
+        # Global Save
         save_container = QWidget()
         save_layout = QHBoxLayout(save_container)
+        save_layout.setContentsMargins(0, 8, 0, 0)
+        self.global_save_btn = QPushButton("💾 Sauvegarder tout sur disque")
+        self.global_save_btn.setStyleSheet("background-color: #2E7D32; color: white; padding: 10px 20px; font-size: 14px;")
+        self.global_save_btn.clicked.connect(self._save_to_disk)
         save_layout.addWidget(self.global_save_btn, alignment=Qt.AlignCenter)
         outer_layout.addWidget(save_container)
 
