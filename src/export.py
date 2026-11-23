@@ -1,6 +1,7 @@
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Union
+from src.config import PROJECT_ROOT
 
 
 class MarkdownExporter:
@@ -9,9 +10,9 @@ class MarkdownExporter:
         history: List[Dict[str, str]],
         persona_name: str,
         provider_name: str = "Gemini",
-        output_dir: str = "exports",
+        output_dir: Optional[Union[str, Path]] = None,
     ) -> Path:
-        out_path = Path(output_dir)
+        out_path = Path(output_dir) if output_dir is not None else (PROJECT_ROOT / "exports")
         out_path.mkdir(parents=True, exist_ok=True)
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

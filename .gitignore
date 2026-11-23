@@ -217,7 +217,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-.env
 *.env
 output/
 exports/
+config/personas.json
+*.exe

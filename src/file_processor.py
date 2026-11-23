@@ -1,7 +1,7 @@
 import base64
 import mimetypes
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Optional, Union
 import pandas as pd
 
 
@@ -9,6 +9,8 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 CSV_EXTENSIONS = {".csv"}
 EXCEL_EXTENSIONS = {".xlsx", ".xls"}
 PDF_EXTENSIONS = {".pdf"}
+
+MAX_PDF_TEXT_CHARS = 50000
 
 
 class ProcessedFile:
@@ -93,12 +95,13 @@ class FileProcessor:
             )
 
         elif ext in PDF_EXTENSIONS:
+            extracted_text = FileProcessor._parse_pdf(path)
             return ProcessedFile(
                 path=path,
                 file_type="pdf",
                 mime_type="application/pdf",
                 raw_bytes=raw_bytes,
-                text_representation=f"[Document PDF joint : {path.name}]",
+                text_representation=extracted_text,
             )
 
         elif ext in CSV_EXTENSIONS:
@@ -152,6 +155,39 @@ class FileProcessor:
                     raw_bytes=raw_bytes,
                     text_representation=f"[Fichier binaire : {path.name}]",
                 )
+
+    @staticmethod
+    def _parse_pdf(path: Path) -> str:
+        """Extrait le texte d'un PDF via pypdf (utile pour Ollama et les moteurs texte)."""
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(str(path))
+            pages_text = []
+            for idx, page in enumerate(reader.pages, start=1):
+                page_text = (page.extract_text() or "").strip()
+                if page_text:
+                    pages_text.append(f"[Page {idx}]\n{page_text}")
+
+            if not pages_text:
+                return (
+                    f"[Document PDF joint : {path.name} — aucun texte extractible "
+                    f"(PDF scanné ou image uniquement). Utilisez Gemini pour l'analyse visuelle.]"
+                )
+
+            combined = "\n\n".join(pages_text)
+            truncated_note = ""
+            if len(combined) > MAX_PDF_TEXT_CHARS:
+                combined = combined[:MAX_PDF_TEXT_CHARS]
+                truncated_note = f"\n... [Texte tronqué à {MAX_PDF_TEXT_CHARS} caractères]"
+
+            return (
+                f"--- Document PDF : {path.name} ({len(reader.pages)} page(s)) ---\n"
+                f"{combined}{truncated_note}\n"
+                f"--- Fin du PDF : {path.name} ---"
+            )
+        except Exception as e:
+            return f"[Erreur lecture PDF {path.name} : {str(e)}]"
 
     @staticmethod
     def _df_to_markdown(df: pd.DataFrame) -> str:

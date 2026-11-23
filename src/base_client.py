@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 from src.config import Persona
 
 
@@ -30,6 +30,10 @@ class BaseLLMService(ABC):
         """Envoie un message (avec d'éventuels fichiers attachés) et retourne la réponse texte du modèle."""
         pass
 
+    def send_message_stream(self, message: str, files: Optional[List[Path]] = None) -> Iterator[str]:
+        """Envoie un message et produit la réponse en streaming par morceaux."""
+        yield self.send_message(message, files=files)
+
     @abstractmethod
     def get_history(self) -> List[Dict[str, str]]:
         """Retourne l'historique de la session sous forme de liste de messages {role, content}."""
@@ -39,10 +43,9 @@ class BaseLLMService(ABC):
         """Retourne la liste des modèles disponibles s'ils peuvent être interrogés."""
         return [self.model_name]
 
-    def set_model(self, model_name: str) -> None:
-        """Change le modèle en cours d'utilisation."""
+    def set_model(self, model_name: str, preserve_history: bool = True) -> None:
+        """Change le modèle en cours d'utilisation en préservant l'historique par défaut."""
+        history = self.get_history() if preserve_history else None
         self.model_name = model_name
         if self.current_persona:
-            # Note: This will call start_chat without history if not handled in main.py
-            # but we should preserve it if we can.
-            self.start_chat(self.current_persona)
+            self.start_chat(self.current_persona, history=history)

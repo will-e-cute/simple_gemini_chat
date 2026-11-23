@@ -1,54 +1,66 @@
-import sys
 from typing import Dict, Optional
-from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, 
-    QTextEdit, QPushButton, QListWidget, QListWidgetItem, QWidget, QFrame
-)
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
-from src.config import Persona
+from src.config import AppConfig, Persona
+
 
 class PersonaEditorWindow(QDialog):
-    def __init__(self, parent, config, on_save_callback):
+    def __init__(self, parent, config: AppConfig, on_save_callback):
         super().__init__(parent)
-        self.parent = parent
+        self.main_window = parent
         self.config = config
         self.on_save_callback = on_save_callback
-        
-        # Load current personas from parent
-        self.personas: Dict[str, Persona] = self.parent.personas.copy()
-        
+
+        self.personas: Dict[str, Persona] = dict(self.main_window.personas)
+
         self.setWindowTitle("Édition des Personas")
-        self.resize(800, 600)
-        
+        self.setModal(True)
+        self.resize(840, 640)
+
         self._setup_style()
         self._init_ui()
         self._refresh_list()
         self._clear_editor()
 
-    def _setup_style(self):
+    def _setup_style(self) -> None:
         self.setStyleSheet("""
             QDialog { background-color: #18191C; color: #E0E0E0; font-family: 'Segoe UI', Arial, sans-serif; }
             QLabel { font-size: 13px; color: #CCCCCC; }
-            QLineEdit, QTextEdit { 
-                background-color: #27282D; 
-                border: 1px solid #383A40; 
-                border-radius: 6px; 
-                padding: 8px; 
-                color: #FFFFFF; 
+            QLineEdit, QTextEdit {
+                background-color: #27282D;
+                border: 1px solid #383A40;
+                border-radius: 6px;
+                padding: 8px;
+                color: #FFFFFF;
                 font-size: 13px;
+            }
+            QLineEdit:read-only {
+                background-color: #1E1F24;
+                color: #9BA1A6;
             }
             QLineEdit:focus, QTextEdit:focus {
                 border: 1px solid #0078D4;
             }
-            QPushButton { 
-                background-color: #0078D4; 
+            QPushButton {
+                background-color: #0078D4;
                 color: white;
-                border: none; 
-                border-radius: 6px; 
-                padding: 8px 14px; 
-                font-weight: 600; 
+                border: none;
+                border-radius: 6px;
+                padding: 8px 14px;
+                font-weight: 600;
                 font-size: 13px;
             }
             QPushButton:hover { background-color: #1084E3; }
@@ -57,13 +69,13 @@ class PersonaEditorWindow(QDialog):
             QPushButton#DeleteButton { background-color: #D32F2F; color: white; }
             QPushButton#DeleteButton:hover { background-color: #B71C1C; }
             QPushButton#DeleteButton:disabled { background-color: #333338; color: #666666; }
-            
-            QListWidget { 
-                background-color: #1E1F24; 
-                border: 1px solid #2B2D31; 
+
+            QListWidget {
+                background-color: #1E1F24;
+                border: 1px solid #2B2D31;
                 border-radius: 6px;
-                color: #E0E0E0; 
-                font-size: 13px; 
+                color: #E0E0E0;
+                font-size: 13px;
                 padding: 4px;
             }
             QListWidget::item {
@@ -74,8 +86,8 @@ class PersonaEditorWindow(QDialog):
             QListWidget::item:hover {
                 background-color: #27282D;
             }
-            QListWidget::item:selected { 
-                background-color: #0078D4; 
+            QListWidget::item:selected {
+                background-color: #0078D4;
                 color: white;
             }
         """)
@@ -93,7 +105,7 @@ class PersonaEditorWindow(QDialog):
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(8)
-        
+
         list_label = QLabel("Personas")
         list_label.setStyleSheet("font-weight: bold; font-size: 15px; color: #FFFFFF;")
         left_layout.addWidget(list_label)
@@ -105,7 +117,7 @@ class PersonaEditorWindow(QDialog):
         self.add_btn = QPushButton("+ Ajouter")
         self.add_btn.clicked.connect(self._add_new_persona)
         left_layout.addWidget(self.add_btn)
-        
+
         main_layout.addWidget(left_panel, 1)
 
         # --- RIGHT PANEL: Editor ---
@@ -114,110 +126,181 @@ class PersonaEditorWindow(QDialog):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(10)
 
-        # Key
         right_layout.addWidget(QLabel("Clé (ID unique) :"))
         self.key_entry = QLineEdit()
         self.key_entry.setReadOnly(True)
         right_layout.addWidget(self.key_entry)
 
-        # Name
         right_layout.addWidget(QLabel("Nom :"))
         self.name_entry = QLineEdit()
         right_layout.addWidget(self.name_entry)
 
-        # Description
         right_layout.addWidget(QLabel("Description :"))
         self.desc_entry = QLineEdit()
         right_layout.addWidget(self.desc_entry)
 
-        # Instructions
+        # Temperature & Top P row
+        params_layout = QHBoxLayout()
+        params_layout.setSpacing(12)
+
+        temp_col = QVBoxLayout()
+        temp_col.setSpacing(4)
+        temp_col.addWidget(QLabel("Température (0.0 – 2.0, optionnel) :"))
+        self.temp_entry = QLineEdit()
+        self.temp_entry.setPlaceholderText("Défaut (0.7)")
+        temp_col.addWidget(self.temp_entry)
+
+        top_p_col = QVBoxLayout()
+        top_p_col.setSpacing(4)
+        top_p_col.addWidget(QLabel("Top P (0.0 – 1.0, optionnel) :"))
+        self.top_p_entry = QLineEdit()
+        self.top_p_entry.setPlaceholderText("Défaut (auto)")
+        top_p_col.addWidget(self.top_p_entry)
+
+        params_layout.addLayout(temp_col)
+        params_layout.addLayout(top_p_col)
+        right_layout.addLayout(params_layout)
+
         right_layout.addWidget(QLabel("Instructions Système :"))
         self.inst_text = QTextEdit()
-        right_layout.addWidget(self.inst_text)
+        right_layout.addWidget(self.inst_text, 1)
 
-        # Buttons
         btn_layout = QHBoxLayout()
         self.del_btn = QPushButton("Supprimer")
         self.del_btn.setObjectName("DeleteButton")
         self.del_btn.setEnabled(False)
         self.del_btn.clicked.connect(self._delete_persona)
-        
+
         self.apply_btn = QPushButton("Appliquer")
         self.apply_btn.clicked.connect(self._apply_changes)
-        
+
         btn_layout.addWidget(self.del_btn)
         btn_layout.addWidget(self.apply_btn)
         right_layout.addLayout(btn_layout)
 
-        right_layout.addStretch()
         main_layout.addWidget(right_panel, 2)
-
-        outer_layout.addLayout(main_layout)
+        outer_layout.addLayout(main_layout, 1)
 
         # Global Save
         save_container = QWidget()
         save_layout = QHBoxLayout(save_container)
         save_layout.setContentsMargins(0, 8, 0, 0)
         self.global_save_btn = QPushButton("💾 Sauvegarder tout sur disque")
-        self.global_save_btn.setStyleSheet("background-color: #2E7D32; color: white; padding: 10px 20px; font-size: 14px;")
+        self.global_save_btn.setStyleSheet(
+            "background-color: #2E7D32; color: white; padding: 10px 20px; font-size: 14px;"
+        )
         self.global_save_btn.clicked.connect(self._save_to_disk)
         save_layout.addWidget(self.global_save_btn, alignment=Qt.AlignCenter)
         outer_layout.addWidget(save_container)
 
-    def _refresh_list(self):
+    def _refresh_list(self) -> None:
         self.persona_list.clear()
         for key, p in self.personas.items():
             item = QListWidgetItem(f"{p.name} ({key})")
             item.setData(Qt.UserRole, key)
             self.persona_list.addItem(item)
 
-    def _clear_editor(self):
+    def _clear_editor(self) -> None:
+        self.key_entry.setReadOnly(True)
         self.key_entry.clear()
         self.name_entry.clear()
         self.desc_entry.clear()
+        self.temp_entry.clear()
+        self.top_p_entry.clear()
         self.inst_text.clear()
         self.del_btn.setEnabled(False)
 
-    def _load_persona(self, item):
+    def _load_persona(self, item: QListWidgetItem) -> None:
         key = item.data(Qt.UserRole)
         p = self.personas[key]
-        
+
+        self.key_entry.setReadOnly(True)
         self.key_entry.setText(p.key)
         self.name_entry.setText(p.name)
         self.desc_entry.setText(p.description)
+        self.temp_entry.setText("" if p.temperature is None else str(p.temperature))
+        self.top_p_entry.setText("" if p.top_p is None else str(p.top_p))
         self.inst_text.setPlainText(p.system_instruction)
-        
+
         self.del_btn.setEnabled(True)
 
-    def _add_new_persona(self):
+    def _add_new_persona(self) -> None:
         self._clear_editor()
         self.key_entry.setReadOnly(False)
         self.key_entry.setText("nouveau_persona")
         self.name_entry.setText("Nouveau Persona")
         self.key_entry.setFocus()
+        self.key_entry.selectAll()
 
-    def _apply_changes(self):
+    @staticmethod
+    def _parse_optional_float(raw: str, min_val: float, max_val: float, label: str) -> Optional[float]:
+        text = raw.strip().replace(",", ".")
+        if not text:
+            return None
+        value = float(text)
+        if not (min_val <= value <= max_val):
+            raise ValueError(f"{label} doit être compris entre {min_val} et {max_val}.")
+        return value
+
+    def _apply_changes(self, silent_if_empty: bool = False) -> bool:
         key = self.key_entry.text().strip()
         name = self.name_entry.text().strip()
         desc = self.desc_entry.text().strip()
         inst = self.inst_text.toPlainText().strip()
 
+        if not key and not name and silent_if_empty:
+            return True
+
         if not key or not name:
+            QMessageBox.warning(
+                self,
+                "Champs requis",
+                "La clé (ID unique) et le nom du persona sont obligatoires.",
+            )
+            return False
+
+        try:
+            temperature = self._parse_optional_float(self.temp_entry.text(), 0.0, 2.0, "La température")
+            top_p = self._parse_optional_float(self.top_p_entry.text(), 0.0, 1.0, "Top P")
+        except ValueError as e:
+            QMessageBox.warning(self, "Paramètre invalide", str(e))
+            return False
+
+        self.personas[key] = Persona(
+            key=key,
+            name=name,
+            description=desc,
+            system_instruction=inst,
+            temperature=temperature,
+            top_p=top_p,
+        )
+        self.key_entry.setReadOnly(True)
+        self._refresh_list()
+        if not silent_if_empty:
+            self._clear_editor()
+        return True
+
+    def _delete_persona(self) -> None:
+        key = self.key_entry.text().strip()
+        if key not in self.personas:
+            return
+        if len(self.personas) <= 1:
+            QMessageBox.warning(
+                self,
+                "Suppression impossible",
+                "Vous devez conserver au moins un persona.",
+            )
             return
 
-        self.personas[key] = Persona(key=key, name=name, description=desc, system_instruction=inst)
-        self.key_entry.setReadOnly(True)
+        del self.personas[key]
         self._refresh_list()
         self._clear_editor()
 
-    def _delete_persona(self):
-        key = self.key_entry.text().strip()
-        if key in self.personas:
-            del self.personas[key]
-            self._refresh_list()
-            self._clear_editor()
+    def _save_to_disk(self) -> None:
+        # Appliquer automatiquement les modifications en cours dans le formulaire
+        if not self._apply_changes(silent_if_empty=True):
+            return
 
-    def _save_to_disk(self):
         self.config.save_personas(self.personas)
         self.on_save_callback(self.personas)
         self.accept()
