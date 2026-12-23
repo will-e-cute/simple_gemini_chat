@@ -17,6 +17,10 @@ class MarkdownExporter:
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = out_path / f"chat_{timestamp}.md"
+        counter = 1
+        while filename.exists():
+            filename = out_path / f"chat_{timestamp}_{counter}.md"
+            counter += 1
 
         lines = [
             f"# Discussion IA [{provider_name}] - Persona : {persona_name}",

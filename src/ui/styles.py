@@ -191,6 +191,19 @@ QPushButton#SendBtn:hover {
     background-color: #1084E3;
 }
 
+QPushButton#StopBtn {
+    background-color: #C0392B;
+    color: #FFFFFF;
+    font-size: 14px;
+    border-radius: 18px;
+    padding: 6px 14px;
+    min-width: 36px;
+    min-height: 36px;
+}
+QPushButton#StopBtn:hover {
+    background-color: #E74C3C;
+}
+
 /* Bottom status bar */
 #BottomBar {
     background-color: #0078D4;

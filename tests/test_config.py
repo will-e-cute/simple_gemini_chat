@@ -77,3 +77,55 @@ def test_config_raises_if_no_personas_files(tmp_path: Path):
 def test_default_config_dir_is_anchored_to_project_root():
     cfg = AppConfig()
     assert cfg.config_dir == PROJECT_ROOT / "config"
+
+
+def test_config_falls_back_when_personas_json_is_corrupted(tmp_path: Path):
+    (tmp_path / "personas.json").write_text("{corrupt json", encoding="utf-8")
+    example = {
+        "general": {
+            "name": "Fallback",
+            "description": "Default",
+            "system_instruction": "Help",
+        }
+    }
+    (tmp_path / "personas.example.json").write_text(json.dumps(example), encoding="utf-8")
+
+    cfg = AppConfig(config_dir=tmp_path)
+    loaded = cfg.load_personas()
+    assert "general" in loaded
+    assert loaded["general"].name == "Fallback"
+    assert cfg.last_load_warning is not None
+
+
+def test_config_clamps_and_sanitizes_persona_float_params(tmp_path: Path):
+    data = {
+        "weird": {
+            "name": "Weird",
+            "description": "",
+            "system_instruction": "Test",
+            "temperature": 99.0,
+            "top_p": "not-a-number",
+        },
+        "nan_case": {
+            "name": "NaN",
+            "description": "",
+            "system_instruction": "",
+            "temperature": float("nan"),
+            "top_p": -1.5,
+        },
+    }
+    (tmp_path / "personas.json").write_text(json.dumps(data), encoding="utf-8")
+
+    cfg = AppConfig(config_dir=tmp_path)
+    loaded = cfg.load_personas()
+    assert loaded["weird"].temperature == 2.0
+    assert loaded["weird"].top_p is None
+    assert loaded["nan_case"].temperature is None
+    assert loaded["nan_case"].top_p == 0.0
+
+
+def test_config_atomic_save_leaves_no_temp_files(tmp_path: Path):
+    cfg = AppConfig(config_dir=tmp_path)
+    cfg.save_personas({"p1": Persona("p1", "P1", "", "Instr")})
+    files = list(tmp_path.iterdir())
+    assert [f.name for f in files] == ["personas.json"]

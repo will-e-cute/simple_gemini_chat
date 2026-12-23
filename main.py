@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -15,13 +16,13 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 from src.base_client import BaseLLMService
 from src.config import AppConfig, Persona
 from src.export import MarkdownExporter
+from src.file_processor import FileProcessor, MAX_FILE_BYTES
 from src.gemini_client import GeminiService
 from src.ollama_client import OllamaService
 from src.persona_editor import PersonaEditorWindow
@@ -32,7 +33,7 @@ from src.ui.chat_renderer import (
     wrap_chat_document,
 )
 from src.ui.styles import MAIN_STYLESHEET
-from src.ui.widgets import ChatInputEdit
+from src.ui.widgets import ChatInputEdit, SafeChatDisplay
 from src.ui.workers import ServiceInitWorker, StreamWorker
 
 
@@ -41,7 +42,24 @@ class GeminiChatPySide(QMainWindow):
         super().__init__()
 
         self.config = AppConfig()
-        self.personas: dict[str, Persona] = self.config.load_personas()
+        self._startup_warnings: list[str] = []
+        try:
+            self.personas: dict[str, Persona] = self.config.load_personas()
+            if self.config.last_load_warning:
+                self._startup_warnings.append(self.config.last_load_warning)
+        except Exception as exc:
+            self.personas = {
+                "general": Persona(
+                    "general",
+                    "Assistant Général",
+                    "Persona de secours.",
+                    "Assistant IA polyvalent et concis.",
+                )
+            }
+            self._startup_warnings.append(
+                f"Erreur de chargement des personas ({exc}) — profil de secours activé."
+            )
+
         self.current_persona: Persona = (
             list(self.personas.values())[0]
             if self.personas
@@ -49,21 +67,31 @@ class GeminiChatPySide(QMainWindow):
         )
         self.attached_files: list[Path] = []
         self._chat_blocks: list[str] = []
+        self._cached_blocks_count = 0
+        self._cached_blocks_html = ""
 
         self._streaming_active = False
+        self._cancel_requested = False
         self._streaming_provider = ""
         self._streaming_persona = ""
         self._streaming_buffer = ""
 
         self._stream_render_timer = QTimer(self)
         self._stream_render_timer.setSingleShot(True)
-        self._stream_render_timer.setInterval(50)
+        self._stream_render_timer.setInterval(100)
         self._stream_render_timer.timeout.connect(self._render_chat_view)
 
         self.worker: StreamWorker | None = None
+        self._active_stream_workers: list[StreamWorker] = []
         self.init_worker: ServiceInitWorker | None = None
+        self.gemini_prefetch_worker: ServiceInitWorker | None = None
+        self._active_init_workers: list[ServiceInitWorker] = []
         self._init_request_id = 0
         self._pending_history: list[dict[str, str]] | None = None
+        self._preserved_history: list[dict[str, str]] | None = None
+        self._initializing_service = False
+        self._announce_provider_switch = False
+        self._announce_refresh = False
 
         self.services: dict[str, BaseLLMService] = {
             "Gemini": GeminiService(
@@ -169,9 +197,23 @@ class GeminiChatPySide(QMainWindow):
         self.provider_combo.currentTextChanged.connect(self._on_provider_change)
         sidebar_layout.addWidget(self.provider_combo)
 
-        sidebar_layout.addWidget(
+        model_header_layout = QHBoxLayout()
+        model_header_layout.setContentsMargins(0, 0, 0, 0)
+        model_header_layout.setSpacing(6)
+        model_header_layout.addWidget(
             QLabel("Modèle :", styleSheet="font-size: 11px; color: #72767D; font-weight: 600;")
         )
+        model_header_layout.addStretch()
+        self.refresh_models_btn = QPushButton("↻")
+        self.refresh_models_btn.setFixedSize(22, 22)
+        self.refresh_models_btn.setToolTip("Actualiser la liste des modèles valides")
+        self.refresh_models_btn.setStyleSheet(
+            "background: transparent; color: #9BA1A6; font-size: 13px; padding: 0; border-radius: 6px;"
+        )
+        self.refresh_models_btn.clicked.connect(self._refresh_models)
+        model_header_layout.addWidget(self.refresh_models_btn)
+        sidebar_layout.addLayout(model_header_layout)
+
         self.model_combo = QComboBox()
         self.model_combo.currentTextChanged.connect(self._on_model_change)
         sidebar_layout.addWidget(self.model_combo)
@@ -214,6 +256,10 @@ class GeminiChatPySide(QMainWindow):
         self.chat_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #FFFFFF;")
         top_bar_layout.addWidget(self.chat_title)
 
+        self.privacy_badge = QLabel()
+        self.privacy_badge.setTextFormat(Qt.PlainText)
+        top_bar_layout.addWidget(self.privacy_badge)
+
         top_bar_layout.addStretch()
 
         self.chat_desc = QLabel(self.current_persona.description)
@@ -223,7 +269,7 @@ class GeminiChatPySide(QMainWindow):
 
         chat_layout.addWidget(top_bar)
 
-        self.chat_display = QTextEdit()
+        self.chat_display = SafeChatDisplay()
         self.chat_display.setObjectName("ChatDisplay")
         self.chat_display.setReadOnly(True)
         chat_layout.addWidget(self.chat_display, 1)
@@ -258,9 +304,16 @@ class GeminiChatPySide(QMainWindow):
         self.send_btn.setToolTip("Envoyer le message")
         self.send_btn.clicked.connect(self._send_message)
 
+        self.stop_btn = QPushButton("⏹")
+        self.stop_btn.setObjectName("StopBtn")
+        self.stop_btn.setToolTip("Interrompre la génération")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self._cancel_generation)
+
         pill_layout.addWidget(self.attach_btn, alignment=Qt.AlignBottom)
         pill_layout.addWidget(self.entry, 1)
         pill_layout.addWidget(self.send_btn, alignment=Qt.AlignBottom)
+        pill_layout.addWidget(self.stop_btn, alignment=Qt.AlignBottom)
 
         input_container_layout.addWidget(pill_frame)
         chat_layout.addWidget(input_container)
@@ -287,6 +340,40 @@ class GeminiChatPySide(QMainWindow):
         bottom_bar_layout.addWidget(self.model_status_label)
 
         root_layout.addWidget(self.bottom_bar)
+        self._update_privacy_badge()
+
+    def _update_privacy_badge(self) -> None:
+        if self.current_provider == "Gemini":
+            self.privacy_badge.setText("☁️ Cloud (Gemini)")
+            self.privacy_badge.setStyleSheet(
+                "background-color: #2A2418; color: #F5B041; border: 1px solid #6E5120; "
+                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+            )
+            self.privacy_badge.setToolTip(
+                "Les messages et fichiers joints sont envoyés aux serveurs Google Gemini "
+                "(évitez les données confidentielles sur le palier gratuit)."
+            )
+            return
+
+        ollama = self.services.get("Ollama")
+        if isinstance(ollama, OllamaService) and ollama._is_remote_unencrypted():
+            self.privacy_badge.setText("⚠️ HTTP Distant (Ollama)")
+            self.privacy_badge.setStyleSheet(
+                "background-color: #2D2118; color: #F39C12; border: 1px solid #7E5109; "
+                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+            )
+            self.privacy_badge.setToolTip(
+                f"Serveur Ollama distant en HTTP non chiffré ({ollama.base_url})."
+            )
+        else:
+            self.privacy_badge.setText("🔒 Local (Ollama)")
+            self.privacy_badge.setStyleSheet(
+                "background-color: #172B22; color: #58D68D; border: 1px solid #245B42; "
+                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+            )
+            self.privacy_badge.setToolTip(
+                "Exécution locale via Ollama : vos messages et fichiers restent sur votre machine."
+            )
 
     def _toggle_sidebar(self) -> None:
         visible = self.sidebar.isVisible()
@@ -299,23 +386,79 @@ class GeminiChatPySide(QMainWindow):
 
     def _init_app_state(self) -> None:
         self._populate_persona_list()
-        self._start_async_service_init(history=None, announce_switch=False)
+        for warning in self._startup_warnings:
+            self._append_system_msg(f"⚠️ {warning}")
+        self._start_async_service_init(history=None, announce_switch=False, force_refresh=True)
+        if self.current_provider != "Gemini" and self.config.api_key:
+            self._start_background_gemini_refresh()
+
+    def _track_init_worker(self, worker: ServiceInitWorker) -> None:
+        self._active_init_workers.append(worker)
+        worker.finished.connect(lambda w=worker: self._cleanup_init_worker(w))
+
+    def _cleanup_init_worker(self, worker: ServiceInitWorker) -> None:
+        if worker in self._active_init_workers:
+            self._active_init_workers.remove(worker)
+        if self.init_worker is worker:
+            self.init_worker = None
+        if self.gemini_prefetch_worker is worker:
+            self.gemini_prefetch_worker = None
+        worker.deleteLater()
+
+    def _start_background_gemini_refresh(self) -> None:
+        worker = ServiceInitWorker(
+            request_id=-1,
+            provider_key="Gemini",
+            service=self.services["Gemini"],
+            force_refresh=True,
+        )
+        self.gemini_prefetch_worker = worker
+        self._track_init_worker(worker)
+        worker.start()
 
     def _start_async_service_init(
-        self, history: list[dict[str, str]] | None, announce_switch: bool
+        self,
+        history: list[dict[str, str]] | None,
+        announce_switch: bool,
+        announce_refresh: bool = False,
+        force_refresh: bool = False,
     ) -> None:
         self._init_request_id += 1
         req_id = self._init_request_id
         self._pending_history = history
+        self._initializing_service = True
         self._announce_provider_switch = announce_switch
+        self._announce_refresh = announce_refresh
 
-        self.status_label.setText(f"PySide6 | Connexion à {self.current_provider}...")
+        if self.current_provider == "Gemini":
+            self.status_label.setText("PySide6 | Mise à jour des modèles Gemini valides...")
+        else:
+            self.status_label.setText(f"PySide6 | Connexion à {self.current_provider}...")
         self.model_combo.setEnabled(False)
+        self.refresh_models_btn.setEnabled(False)
+        self.send_btn.setEnabled(False)
 
-        worker = ServiceInitWorker(req_id, self.current_provider, self.current_service)
+        worker = ServiceInitWorker(
+            req_id,
+            self.current_provider,
+            self.current_service,
+            force_refresh=force_refresh,
+        )
         worker.completed.connect(self._on_service_init_completed)
         self.init_worker = worker
+        self._track_init_worker(worker)
         worker.start()
+
+    def _refresh_models(self) -> None:
+        if self._streaming_active or self._initializing_service:
+            return
+        history = self.current_service.get_history() or self._preserved_history
+        self._start_async_service_init(
+            history=history,
+            announce_switch=False,
+            announce_refresh=True,
+            force_refresh=True,
+        )
 
     def _on_service_init_completed(
         self,
@@ -329,7 +472,11 @@ class GeminiChatPySide(QMainWindow):
         if request_id != self._init_request_id or provider_key != self.current_provider:
             return
 
+        self._initializing_service = False
         service = self.current_service
+        previous_model = service.model_name
+        switched_model = False
+
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
         self.model_combo.addItems(models)
@@ -339,29 +486,48 @@ class GeminiChatPySide(QMainWindow):
             # Synchroniser le modèle actif avec celui affiché dans la liste
             service.model_name = models[0]
             self.model_combo.setCurrentText(models[0])
+            switched_model = bool(previous_model) and previous_model != service.model_name
         self.model_combo.blockSignals(False)
         self.model_combo.setEnabled(not self._streaming_active)
+        self.refresh_models_btn.setEnabled(not self._streaming_active)
+        self.send_btn.setEnabled(not self._streaming_active)
 
         history = self._pending_history
         self._pending_history = None
+        self._update_privacy_badge()
 
         if not is_ready:
+            if history is not None:
+                self._preserved_history = history
             self._append_system_msg(f"⚠️ Attention : {message}")
             self.bottom_bar.setStyleSheet("background-color: #C0392B; color: white;")
             self.status_label.setText(f"Erreur de connexion : {message}")
             self.model_status_label.setText(f"Modèle: {service.model_name}")
         else:
-            effective_history = history if history is not None else service.get_history()
+            effective_history = (
+                history
+                if history is not None
+                else (self._preserved_history if self._preserved_history is not None else service.get_history())
+            )
             service.start_chat(self.current_persona, history=effective_history)
+            self._preserved_history = None
             self.bottom_bar.setStyleSheet("background-color: #0078D4; color: white;")
             self._update_status_bar()
-            if self._announce_provider_switch:
+            if switched_model:
+                self._append_system_msg(
+                    f"⚠️ Modèle '{previous_model}' indisponible — basculé automatiquement sur '{service.model_name}'."
+                )
+            if self._announce_refresh:
+                self._append_system_msg(
+                    f"Liste des modèles mise à jour ({len(models)} modèles valides) — actif : {service.model_name}"
+                )
+            elif self._announce_provider_switch:
                 self._append_system_msg(
                     f"Fournisseur basculé vers {service.provider_name} (Historique préservé)"
                 )
             else:
                 self._append_system_msg(
-                    f"Prêt ! Agent : {self.current_persona.name} | Moteur : {service.provider_name}"
+                    f"Prêt ! Agent : {self.current_persona.name} | Moteur : {service.provider_name} ({len(models)} modèles valides)"
                 )
 
     def _populate_persona_list(self, filter_text: str = "") -> None:
@@ -405,7 +571,7 @@ class GeminiChatPySide(QMainWindow):
         if self.current_persona.key == persona.key:
             return
 
-        history = self.current_service.get_history()
+        history = self.current_service.get_history() or self._preserved_history
         self.current_persona = persona
         self.chat_title.setText(persona.name)
         self.chat_desc.setText(persona.description)
@@ -422,8 +588,11 @@ class GeminiChatPySide(QMainWindow):
         if provider == self.current_provider or self._streaming_active:
             return
 
-        history = self.current_service.get_history()
+        history = self.current_service.get_history() or self._preserved_history
+        self._preserved_history = history
         self.current_provider = provider
+        self._update_privacy_badge()
+        self._update_attachments_ui()
         self._start_async_service_init(history=history, announce_switch=True)
 
     def _on_model_change(self, model: str) -> None:
@@ -446,11 +615,25 @@ class GeminiChatPySide(QMainWindow):
             "Tous les fichiers (*.*)",
         )
         if files:
+            rejected: list[str] = []
             for f in files:
                 p = Path(f)
+                try:
+                    size_bytes = p.stat().st_size
+                except OSError:
+                    continue
+                if size_bytes > MAX_FILE_BYTES:
+                    rejected.append(
+                        f"{p.name} ({FileProcessor.format_size(size_bytes)} > {FileProcessor.format_size(MAX_FILE_BYTES)})"
+                    )
+                    continue
                 if p not in self.attached_files:
                     self.attached_files.append(p)
             self._update_attachments_ui()
+            if rejected:
+                self._append_system_msg(
+                    f"⚠️ Fichier(s) ignoré(s) car trop volumineux : {', '.join(rejected)}"
+                )
 
     def _update_attachments_ui(self) -> None:
         while self.attachments_layout.count():
@@ -472,7 +655,11 @@ class GeminiChatPySide(QMainWindow):
             layout.setContentsMargins(6, 2, 4, 2)
             layout.setSpacing(6)
 
-            lbl = QLabel(f"📎 {fpath.name}")
+            try:
+                size_txt = f" ({FileProcessor.format_size(fpath.stat().st_size)})"
+            except OSError:
+                size_txt = ""
+            lbl = QLabel(f"📎 {fpath.name}{size_txt}")
             lbl.setTextFormat(Qt.PlainText)
             lbl.setStyleSheet("font-size: 11px; color: #E3E5E8;")
 
@@ -486,6 +673,13 @@ class GeminiChatPySide(QMainWindow):
             layout.addWidget(lbl)
             layout.addWidget(del_btn)
             self.attachments_layout.addWidget(chip)
+
+        if self.current_provider == "Gemini":
+            cloud_lbl = QLabel("☁️ Envoyé à Google")
+            cloud_lbl.setTextFormat(Qt.PlainText)
+            cloud_lbl.setStyleSheet("font-size: 11px; color: #F5B041; font-weight: 600;")
+            self.attachments_layout.addWidget(cloud_lbl)
+        self.attachments_layout.addStretch()
 
     def _remove_file(self, path: Path) -> None:
         if path in self.attached_files:
@@ -501,13 +695,38 @@ class GeminiChatPySide(QMainWindow):
             self.persona_list,
             self.provider_combo,
             self.model_combo,
+            self.refresh_models_btn,
             self.new_chat_btn,
             self.edit_personas_btn,
         ):
             widget.setEnabled(not busy)
+        self.send_btn.setVisible(not busy)
+        self.stop_btn.setVisible(busy)
+        self.stop_btn.setEnabled(busy)
+        if not busy and self._initializing_service:
+            self.send_btn.setEnabled(False)
+            self.model_combo.setEnabled(False)
+            self.refresh_models_btn.setEnabled(False)
+
+    def _cleanup_stream_worker(self, worker: StreamWorker) -> None:
+        if worker in self._active_stream_workers:
+            self._active_stream_workers.remove(worker)
+        if self.worker is worker:
+            self.worker = None
+        worker.deleteLater()
+
+    def _cancel_generation(self) -> None:
+        if not self._streaming_active or self._cancel_requested:
+            return
+        self._cancel_requested = True
+        self._stream_render_timer.stop()
+        self.stop_btn.setEnabled(False)
+        self.status_label.setText(f"PySide6 | Interruption de {self.current_provider}...")
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.request_stop()
 
     def _send_message(self) -> None:
-        if self._streaming_active:
+        if self._streaming_active or self._initializing_service:
             return
 
         text = self.entry.toPlainText().strip()
@@ -524,39 +743,53 @@ class GeminiChatPySide(QMainWindow):
         self._streaming_provider = self.current_service.provider_name
         self._streaming_persona = self.current_persona.name
         self._streaming_buffer = ""
+        self._cancel_requested = False
+        self._stream_render_timer.setInterval(100)
 
         self._set_busy(True)
         self.status_label.setText(f"PySide6 | L'IA ({self.current_provider}) réfléchit...")
-        self._render_chat_view()
+        self._render_chat_view(force_scroll=True)
 
-        self.worker = StreamWorker(
+        worker = StreamWorker(
             service=self.current_service,
             provider_name=self._streaming_provider,
             persona_name=self._streaming_persona,
             message=text,
             files=files,
         )
-        self.worker.chunk_received.connect(self._handle_stream_chunk)
-        self.worker.finished_response.connect(self._handle_response_finished)
-        self.worker.start()
+        self.worker = worker
+        self._active_stream_workers.append(worker)
+        worker.chunk_received.connect(self._handle_stream_chunk)
+        worker.finished_response.connect(self._handle_response_finished)
+        worker.finished.connect(lambda w=worker: self._cleanup_stream_worker(w))
+        worker.start()
 
     def _handle_stream_chunk(self, chunk: str) -> None:
+        if not self._streaming_active or self._cancel_requested:
+            return
         self._streaming_buffer += chunk
         if not self._stream_render_timer.isActive():
             self._stream_render_timer.start()
 
     def _handle_response_finished(self, provider_name: str, persona_name: str, full_text: str) -> None:
+        self._cancel_requested = False
         self._stream_render_timer.stop()
+        self._stream_render_timer.setInterval(100)
         self._streaming_buffer = ""
         self._chat_blocks.append(
             build_agent_bubble(provider_name, persona_name, full_text, is_streaming=False)
         )
         self._set_busy(False)
-        self._render_chat_view()
+        self._render_chat_view(force_scroll=True)
         self.entry.setFocus()
         self._update_status_bar()
 
-    def _render_chat_view(self) -> None:
+    def _render_chat_view(self, force_scroll: bool = False) -> None:
+        t0 = time.monotonic()
+        if self._cached_blocks_count != len(self._chat_blocks):
+            self._cached_blocks_html = "".join(self._chat_blocks)
+            self._cached_blocks_count = len(self._chat_blocks)
+
         trailing = ""
         if self._streaming_active:
             trailing = build_agent_bubble(
@@ -565,28 +798,47 @@ class GeminiChatPySide(QMainWindow):
                 self._streaming_buffer,
                 is_streaming=True,
             )
-        self.chat_display.setHtml(wrap_chat_document(self._chat_blocks, trailing_block=trailing))
+
         scrollbar = self.chat_display.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        old_value = scrollbar.value()
+        was_at_bottom = old_value >= max(0, scrollbar.maximum() - 40)
+
+        self.chat_display.setHtml(
+            wrap_chat_document([self._cached_blocks_html], trailing_block=trailing)
+        )
+        if force_scroll or was_at_bottom:
+            scrollbar.setValue(scrollbar.maximum())
+        else:
+            scrollbar.setValue(min(old_value, scrollbar.maximum()))
+
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        if self._streaming_active:
+            self._stream_render_timer.setInterval(max(100, min(500, int(elapsed_ms * 2.5))))
 
     def _append_system_msg(self, text: str) -> None:
         self._chat_blocks.append(build_system_message(text))
-        self._render_chat_view()
+        self._render_chat_view(force_scroll=True)
 
     def _clear_chat(self) -> None:
         if self._streaming_active:
             return
         self._chat_blocks.clear()
+        self._cached_blocks_count = 0
+        self._cached_blocks_html = ""
+        self._preserved_history = None
         self.current_service.start_chat(self.current_persona, history=None)
         self._append_system_msg("Conversation réinitialisée. Nouveau chat prêt.")
 
     def _save_chat(self) -> None:
-        history = self.current_service.get_history()
+        history = self.current_service.get_history() or self._preserved_history
         if not history:
             self._append_system_msg("⚠️ Aucun message à sauvegarder.")
             return
-        path = MarkdownExporter.export(history, self.current_persona.name, self.current_provider)
-        self._append_system_msg(f"✅ Conversation exportée avec succès : {path.name}")
+        try:
+            path = MarkdownExporter.export(history, self.current_persona.name, self.current_provider)
+            self._append_system_msg(f"✅ Conversation exportée avec succès : {path.name}")
+        except OSError as exc:
+            self._append_system_msg(f"⚠️ Erreur lors de l'export : {exc}")
 
     def _open_persona_editor(self) -> None:
         if self._streaming_active:
@@ -607,13 +859,23 @@ class GeminiChatPySide(QMainWindow):
         self.chat_desc.setText(self.current_persona.description)
 
         # Réappliquer immédiatement le persona mis à jour à la session LLM active
-        history = self.current_service.get_history()
+        history = self.current_service.get_history() or self._preserved_history
         self.current_service.start_chat(self.current_persona, history=history)
         self._append_system_msg("Personas rechargés et appliqués à la session active.")
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        for thread in (self.worker, self.init_worker):
-            if thread is not None and thread.isRunning():
+        stream_workers: list[StreamWorker] = list(self._active_stream_workers)
+        if self.worker is not None and self.worker not in stream_workers:
+            stream_workers.append(self.worker)
+        for sw in stream_workers:
+            if sw.isRunning():
+                sw.request_stop()
+        threads: list[StreamWorker | ServiceInitWorker] = [
+            *stream_workers,
+            *list(self._active_init_workers),
+        ]
+        for thread in threads:
+            if thread.isRunning():
                 thread.wait(3000)
         super().closeEvent(event)
 

@@ -1,7 +1,15 @@
 import html
 from pathlib import Path
+import re
 from typing import List
+from urllib.parse import urlsplit
 import markdown
+
+_IMG_TAG_RE = re.compile(r"<img\b([^>]*)>", re.IGNORECASE)
+_ALT_ATTR_RE = re.compile(r"""\balt\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_LINK_TAG_RE = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_ALLOWED_URL_SCHEMES = {"http", "https"}
 
 CHAT_DOCUMENT_CSS = """
 <style>
@@ -68,14 +76,49 @@ def escape_html(text: str) -> str:
     return html.escape(text).replace("\n", "<br>")
 
 
+def _sanitize_rendered_html(rendered: str) -> str:
+    """Neutralise les balises <img> et liens non-HTTP(S) générés par le parser Markdown."""
+
+    def replace_img(match: re.Match[str]) -> str:
+        attrs = match.group(1)
+        alt_match = _ALT_ATTR_RE.search(attrs)
+        alt_text = (
+            (alt_match.group(1) if alt_match.group(1) is not None else alt_match.group(2) or "").strip()
+            if alt_match
+            else ""
+        )
+        if alt_text:
+            return f"[Image bloquée : {alt_text}]"
+        return "[Image bloquée]"
+
+    def replace_link(match: re.Match[str]) -> str:
+        attrs, inner = match.group(1), match.group(2)
+        href_match = _HREF_ATTR_RE.search(attrs)
+        if not href_match:
+            return inner
+        raw_href = href_match.group(1) if href_match.group(1) is not None else href_match.group(2)
+        decoded_href = html.unescape(raw_href or "").strip()
+        try:
+            parsed = urlsplit(decoded_href)
+        except ValueError:
+            return inner
+        if parsed.scheme.lower() in _ALLOWED_URL_SCHEMES and parsed.netloc:
+            return match.group(0)
+        return inner
+
+    sanitized = _IMG_TAG_RE.sub(replace_img, rendered)
+    return _LINK_TAG_RE.sub(replace_link, sanitized)
+
+
 def render_markdown_html(text: str) -> str:
     """Convertit du Markdown (réponse IA) en HTML sécurisé pour QTextEdit."""
     # Échapper le HTML brut éventuellement présent avant parsing Markdown
     safe_source = html.escape(text, quote=False)
-    return markdown.markdown(
+    rendered = markdown.markdown(
         safe_source,
         extensions=["fenced_code", "tables", "nl2br"],
     )
+    return _sanitize_rendered_html(rendered)
 
 
 def build_user_bubble(text: str, files: List[Path]) -> str:

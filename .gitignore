@@ -222,3 +222,7 @@ output/
 exports/
 config/personas.json
 *.exe
+
+# Rust build & distribution outputs
+/rust/target/
+/rust/dist/

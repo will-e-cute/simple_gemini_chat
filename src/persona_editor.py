@@ -1,3 +1,4 @@
+import re
 from typing import Dict, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
 
 from src.config import AppConfig, Persona
 
+_PERSONA_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
 
 class PersonaEditorWindow(QDialog):
     def __init__(self, parent, config: AppConfig, on_save_callback):
@@ -25,6 +28,8 @@ class PersonaEditorWindow(QDialog):
         self.on_save_callback = on_save_callback
 
         self.personas: Dict[str, Persona] = dict(self.main_window.personas)
+        self._dirty = False
+        self._loading_fields = False
 
         self.setWindowTitle("Édition des Personas")
         self.setModal(True)
@@ -32,6 +37,7 @@ class PersonaEditorWindow(QDialog):
 
         self._setup_style()
         self._init_ui()
+        self._connect_dirty_signals()
         self._refresh_list()
         self._clear_editor()
 
@@ -193,6 +199,41 @@ class PersonaEditorWindow(QDialog):
         save_layout.addWidget(self.global_save_btn, alignment=Qt.AlignCenter)
         outer_layout.addWidget(save_container)
 
+    def _connect_dirty_signals(self) -> None:
+        for line_edit in (
+            self.key_entry,
+            self.name_entry,
+            self.desc_entry,
+            self.temp_entry,
+            self.top_p_entry,
+        ):
+            line_edit.textChanged.connect(self._mark_dirty)
+        self.inst_text.textChanged.connect(self._mark_dirty)
+
+    def _mark_dirty(self) -> None:
+        if not self._loading_fields:
+            self._dirty = True
+
+    def _confirm_discard_dirty(self) -> bool:
+        if not self._dirty:
+            return True
+        reply = QMessageBox.question(
+            self,
+            "Modifications non appliquées",
+            "Des modifications n'ont pas été appliquées. Continuer et perdre ces modifications ?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return reply == QMessageBox.Yes
+
+    def _generate_unique_key(self, base: str = "nouveau_persona") -> str:
+        if base not in self.personas:
+            return base
+        idx = 2
+        while f"{base}_{idx}" in self.personas:
+            idx += 1
+        return f"{base}_{idx}"
+
     def _refresh_list(self) -> None:
         self.persona_list.clear()
         for key, p in self.personas.items():
@@ -201,36 +242,54 @@ class PersonaEditorWindow(QDialog):
             self.persona_list.addItem(item)
 
     def _clear_editor(self) -> None:
-        self.key_entry.setReadOnly(True)
-        self.key_entry.clear()
-        self.name_entry.clear()
-        self.desc_entry.clear()
-        self.temp_entry.clear()
-        self.top_p_entry.clear()
-        self.inst_text.clear()
-        self.del_btn.setEnabled(False)
+        self._loading_fields = True
+        try:
+            self.key_entry.setReadOnly(True)
+            self.key_entry.clear()
+            self.name_entry.clear()
+            self.desc_entry.clear()
+            self.temp_entry.clear()
+            self.top_p_entry.clear()
+            self.inst_text.clear()
+            self.del_btn.setEnabled(False)
+        finally:
+            self._loading_fields = False
+            self._dirty = False
 
     def _load_persona(self, item: QListWidgetItem) -> None:
+        if not self._confirm_discard_dirty():
+            return
         key = item.data(Qt.UserRole)
         p = self.personas[key]
 
-        self.key_entry.setReadOnly(True)
-        self.key_entry.setText(p.key)
-        self.name_entry.setText(p.name)
-        self.desc_entry.setText(p.description)
-        self.temp_entry.setText("" if p.temperature is None else str(p.temperature))
-        self.top_p_entry.setText("" if p.top_p is None else str(p.top_p))
-        self.inst_text.setPlainText(p.system_instruction)
-
-        self.del_btn.setEnabled(True)
+        self._loading_fields = True
+        try:
+            self.key_entry.setReadOnly(True)
+            self.key_entry.setText(p.key)
+            self.name_entry.setText(p.name)
+            self.desc_entry.setText(p.description)
+            self.temp_entry.setText("" if p.temperature is None else str(p.temperature))
+            self.top_p_entry.setText("" if p.top_p is None else str(p.top_p))
+            self.inst_text.setPlainText(p.system_instruction)
+            self.del_btn.setEnabled(True)
+        finally:
+            self._loading_fields = False
+            self._dirty = False
 
     def _add_new_persona(self) -> None:
+        if not self._confirm_discard_dirty():
+            return
         self._clear_editor()
-        self.key_entry.setReadOnly(False)
-        self.key_entry.setText("nouveau_persona")
-        self.name_entry.setText("Nouveau Persona")
-        self.key_entry.setFocus()
-        self.key_entry.selectAll()
+        self._loading_fields = True
+        try:
+            self.key_entry.setReadOnly(False)
+            self.key_entry.setText(self._generate_unique_key())
+            self.name_entry.setText("Nouveau Persona")
+            self.key_entry.setFocus()
+            self.key_entry.selectAll()
+        finally:
+            self._loading_fields = False
+            self._dirty = False
 
     @staticmethod
     def _parse_optional_float(raw: str, min_val: float, max_val: float, label: str) -> Optional[float]:
@@ -259,6 +318,25 @@ class PersonaEditorWindow(QDialog):
             )
             return False
 
+        if not _PERSONA_KEY_RE.match(key):
+            QMessageBox.warning(
+                self,
+                "Clé invalide",
+                "La clé ne doit contenir que des lettres, chiffres, tirets (-) ou underscores (_).",
+            )
+            return False
+
+        if not self.key_entry.isReadOnly() and key in self.personas:
+            reply = QMessageBox.question(
+                self,
+                "Écraser le persona",
+                f"La clé '{key}' existe déjà. Voulez-vous écraser ce persona ?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return False
+
         try:
             temperature = self._parse_optional_float(self.temp_entry.text(), 0.0, 2.0, "La température")
             top_p = self._parse_optional_float(self.top_p_entry.text(), 0.0, 1.0, "Top P")
@@ -275,6 +353,7 @@ class PersonaEditorWindow(QDialog):
             top_p=top_p,
         )
         self.key_entry.setReadOnly(True)
+        self._dirty = False
         self._refresh_list()
         if not silent_if_empty:
             self._clear_editor()
@@ -292,7 +371,18 @@ class PersonaEditorWindow(QDialog):
             )
             return
 
+        reply = QMessageBox.question(
+            self,
+            "Supprimer le persona",
+            f"Supprimer définitivement le persona '{self.personas[key].name}' ({key}) ?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
         del self.personas[key]
+        self._dirty = False
         self._refresh_list()
         self._clear_editor()
 
@@ -301,6 +391,15 @@ class PersonaEditorWindow(QDialog):
         if not self._apply_changes(silent_if_empty=True):
             return
 
-        self.config.save_personas(self.personas)
+        try:
+            self.config.save_personas(self.personas)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "Erreur de sauvegarde",
+                f"Impossible d'enregistrer les personas : {exc}",
+            )
+            return
+
         self.on_save_callback(self.personas)
         self.accept()

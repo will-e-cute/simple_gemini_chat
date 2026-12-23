@@ -1,6 +1,13 @@
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QPlainTextEdit, QTextEdit
+
+
+class SafeChatDisplay(QTextEdit):
+    """QTextEdit sécurisé empêchant tout chargement de ressource locale ou distante."""
+
+    def loadResource(self, resource_type: int, name: QUrl):  # type: ignore[override]
+        return None
 
 
 class ChatInputEdit(QPlainTextEdit):
